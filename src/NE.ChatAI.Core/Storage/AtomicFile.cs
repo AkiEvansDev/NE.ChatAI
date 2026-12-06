@@ -102,7 +102,7 @@ public static class AtomicFile
             if (File.Exists(path))
                 File.Delete(path);
         }
-        catch (IOException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
         }
     }
@@ -119,7 +119,7 @@ public static class AtomicFile
             {
                 File.Delete(temporary);
             }
-            catch (IOException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 // Being written right now: the next sweep takes it if it is still there.
             }

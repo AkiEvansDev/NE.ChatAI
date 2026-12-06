@@ -180,8 +180,10 @@ public static class GalleryPictures
         ArgumentNullException.ThrowIfNull(data);
 
         HashSet<string> reserved = await CollectReservedGlobalSlugsAsync(data, cancellationToken).ConfigureAwait(false);
+        GalleryImage stored = await WriteGalleryAsync(GlobalFolderOf(data), GlobalScope, preferredName, picture, contentType, reserved, cancellationToken).ConfigureAwait(false);
+        data.NotifyChanged(DataChangeKind.Settings);
 
-        return await WriteGalleryAsync(GlobalFolderOf(data), GlobalScope, preferredName, picture, contentType, reserved, cancellationToken).ConfigureAwait(false);
+        return stored;
     }
 
     private static async Task<HashSet<string>> CollectReservedGlobalSlugsAsync(DataFolder data, CancellationToken cancellationToken)
@@ -192,7 +194,14 @@ public static class GalleryPictures
         DocumentListing<Character> characters = await data.Characters.ListAsync(cancellationToken).ConfigureAwait(false);
 
         for (var i = 0; i < characters.Items.Count; i++)
-            AddTagValues(reserved, characters.Items[i].Document.ImageTags);
+        {
+            StoredDocument<Character> stored = characters.Items[i];
+            AddTagValues(reserved, stored.Document.ImageTags);
+            IReadOnlyList<GalleryImage> charImages = ListCharacter(data, stored.Id);
+
+            for (var j = 0; j < charImages.Count; j++)
+                _ = reserved.Add(charImages[j].Id);
+        }
 
         return reserved;
     }
@@ -268,8 +277,10 @@ public static class GalleryPictures
             throw new ArgumentException($"'{characterId}' is not an existing character id.", nameof(characterId));
 
         HashSet<string> reserved = await CollectReservedCharacterSlugsAsync(data, characterId, cancellationToken).ConfigureAwait(false);
+        GalleryImage stored = await WriteGalleryAsync(CharacterFolderOf(data, characterId), characterId, preferredName, picture, contentType, reserved, cancellationToken).ConfigureAwait(false);
+        data.Characters.NotifyChanged(characterId);
 
-        return await WriteGalleryAsync(CharacterFolderOf(data, characterId), characterId, preferredName, picture, contentType, reserved, cancellationToken).ConfigureAwait(false);
+        return stored;
     }
 
     private static async Task<HashSet<string>> CollectReservedCharacterSlugsAsync(DataFolder data, string characterId, CancellationToken cancellationToken)
@@ -277,6 +288,10 @@ public static class GalleryPictures
         HashSet<string> reserved = [with(StringComparer.Ordinal), GlobalScope];
         AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
         AddTagValues(reserved, settings.ImageTags);
+        IReadOnlyList<GalleryImage> globalImages = ListGlobal(data);
+
+        for (var i = 0; i < globalImages.Count; i++)
+            _ = reserved.Add(globalImages[i].Id);
 
         if (await data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false) is Character character)
             AddTagValues(reserved, character.ImageTags);
@@ -290,8 +305,12 @@ public static class GalleryPictures
         ArgumentNullException.ThrowIfNull(data);
 
         AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
+        GalleryImage? replaced = await ReplaceInFolderAsync(GlobalFolderOf(data), GlobalScope, imageId, picture, contentType, settings.ImageTags, cancellationToken).ConfigureAwait(false);
 
-        return await ReplaceInFolderAsync(GlobalFolderOf(data), GlobalScope, imageId, picture, contentType, settings.ImageTags, cancellationToken).ConfigureAwait(false);
+        if (replaced is not null)
+            data.NotifyChanged(DataChangeKind.Settings);
+
+        return replaced;
     }
 
     private static async Task<GalleryImage?> ReplaceInFolderAsync(string folder, string scope, string imageId, ReadOnlyMemory<byte> picture, string? contentType, IReadOnlyDictionary<string, string>? imageTags, CancellationToken cancellationToken)
@@ -322,7 +341,12 @@ public static class GalleryPictures
         if (!Slug.IsValidId(characterId) || await data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false) is not Character character)
             return null;
 
-        return await ReplaceInFolderAsync(CharacterFolderOf(data, characterId), characterId, imageId, picture, contentType, character.ImageTags, cancellationToken).ConfigureAwait(false);
+        GalleryImage? replaced = await ReplaceInFolderAsync(CharacterFolderOf(data, characterId), characterId, imageId, picture, contentType, character.ImageTags, cancellationToken).ConfigureAwait(false);
+
+        if (replaced is not null)
+            data.Characters.NotifyChanged(characterId);
+
+        return replaced;
     }
 
     /// <summary>Assigns or clears an alias tag on <paramref name="imageId"/> in the global gallery, enforcing uniqueness across the global gallery and every character.</summary>
@@ -459,7 +483,10 @@ public static class GalleryPictures
         ArgumentNullException.ThrowIfNull(data);
 
         if (Slug.IsValidId(imageId))
+        {
             PictureFiles.Delete(GlobalFolderOf(data), imageId);
+            data.NotifyChanged(DataChangeKind.Settings);
+        }
     }
 
     /// <summary>Deletes <paramref name="imageId"/> from <paramref name="characterId"/>'s gallery and removes any tag assigned to it.</summary>
@@ -483,7 +510,10 @@ public static class GalleryPictures
         ArgumentNullException.ThrowIfNull(data);
 
         if (Slug.IsValidId(characterId) && Slug.IsValidId(imageId) && data.Characters.Exists(characterId))
+        {
             PictureFiles.Delete(CharacterFolderOf(data, characterId), imageId);
+            data.Characters.NotifyChanged(characterId);
+        }
     }
 
     /// <summary>Stores a scenario-generated image in <paramref name="chatId"/>'s media folder and returns its descriptor.</summary>
@@ -585,6 +615,76 @@ public static class GalleryPictures
 
         if (Directory.Exists(chatFolder))
             Directory.Delete(chatFolder, recursive: true);
+    }
+
+    /// <summary>Deletes a single scenario-generated image from <paramref name="chatId"/>'s media folder.</summary>
+    public static void DeleteChatMediaImage(DataFolder data, string chatId, string imageId)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        if (!Slug.IsValidId(chatId) || !Slug.IsValidId(imageId))
+            return;
+
+        var folder = ChatFolderOf(data, chatId);
+
+        if (!Directory.Exists(folder))
+            return;
+
+        PictureFiles.Delete(folder, imageId);
+        PruneEmptyChatMediaFolders(data, chatId, folder);
+    }
+
+    private static void PruneEmptyChatMediaFolders(DataFolder data, string chatId, string imagesFolder)
+    {
+        if (Directory.Exists(imagesFolder) && !Directory.EnumerateFileSystemEntries(imagesFolder).GetEnumerator().MoveNext())
+            Directory.Delete(imagesFolder);
+
+        var chatFolder = Path.Combine(data.Root, ChatsFolderName, chatId);
+
+        if (Directory.Exists(chatFolder) && !Directory.EnumerateFileSystemEntries(chatFolder).GetEnumerator().MoveNext())
+            Directory.Delete(chatFolder);
+    }
+
+    /// <summary>Deletes any files in <paramref name="chatId"/>'s media folder not referenced by <paramref name="visuals"/>.</summary>
+    public static void SweepUnreferencedChatMedia(DataFolder data, string chatId, IReadOnlyList<ChatVisual> visuals)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(visuals);
+
+        if (!Slug.IsValidId(chatId))
+            return;
+
+        var folder = ChatFolderOf(data, chatId);
+
+        if (!Directory.Exists(folder))
+            return;
+
+        HashSet<string> referenced = CollectReferencedChatMediaIds(visuals, chatId);
+
+        foreach (var file in Directory.EnumerateFiles(folder))
+        {
+            var id = Path.GetFileNameWithoutExtension(file);
+
+            if (!Slug.IsValidId(id) || !referenced.Contains(id))
+                File.Delete(file);
+        }
+
+        PruneEmptyChatMediaFolders(data, chatId, folder);
+    }
+
+    /// <summary>Collects the chat-media image ids referenced by <paramref name="visuals"/> inside <paramref name="chatId"/>.</summary>
+    public static HashSet<string> CollectReferencedChatMediaIds(IReadOnlyList<ChatVisual> visuals, string chatId)
+    {
+        ArgumentNullException.ThrowIfNull(visuals);
+        HashSet<string> referenced = [with(StringComparer.Ordinal)];
+
+        for (var i = 0; i < visuals.Count; i++)
+        {
+            if (TryParseChatMediaKey(visuals[i].Image, out var targetChat, out var imageId) && string.Equals(targetChat, chatId, StringComparison.Ordinal))
+                _ = referenced.Add(imageId);
+        }
+
+        return referenced;
     }
 
     /// <summary>Resolves <paramref name="rawKey"/> against persisted character and global gallery tags and ids.</summary>

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
+using NE.ChatAI.Connections;
 using NE.ChatAI.Controllers;
 using NE.ChatAI.Samplers;
 using NE.ChatAI.Storage;
@@ -10,7 +11,7 @@ namespace NE.ChatAI.Views;
 
 internal static class SettingsEditors
 {
-    private static readonly UIThemeColor MacroValueColor = UIThemeColor.Create(
+    private static readonly UIThemeColor MarkerColor = UIThemeColor.Create(
         UIThemeDefaults.LightPalette.Primary,
         new ColorVariant(UIThemeDefaults.DarkPalette.Primary.Name, ColorAdjustment.Tint, 4)
     );
@@ -24,6 +25,13 @@ internal static class SettingsEditors
         UIThemeDefaults.LightPalette.Accent,
         new ColorVariant(UIThemeDefaults.DarkPalette.Accent.Name, ColorAdjustment.Tint, 4)
     );
+
+    private static readonly OptionItem[] Backends =
+    [
+        new() { Id = nameof(BackendKind.KoboldCpp), Title = "chatai.backend.koboldcpp" },
+        new() { Id = nameof(BackendKind.OpenAIChat), Title = "chatai.backend.openai-chat" },
+        new() { Id = nameof(BackendKind.OpenAIText), Title = "chatai.backend.openai-text" }
+    ];
 
     private static readonly OptionItem[] NamesBehaviors =
     [
@@ -67,6 +75,14 @@ internal static class SettingsEditors
         new() { Label = "{{#if …}}", InsertText = "{{#if ", Detail = "Conditional block", Kind = "keyword" },
         new() { Label = "{{else}}", Detail = "Else branch", Kind = "keyword" },
         new() { Label = "{{/if}}", Detail = "End conditional block", Kind = "keyword" }
+    ];
+
+    private static readonly UICodeCompletion[] GreetingCompletions =
+    [
+        new() { Label = "/scene", InsertText = "/scene ", Detail = "Scene direction", Kind = "keyword" },
+        new() { Label = "/char", InsertText = "/char ", Detail = "Character message", Kind = "keyword" },
+        new() { Label = "/user", InsertText = "/user ", Detail = "User message", Kind = "keyword" },
+        .. MacroCompletions
     ];
 
     public static StackPanelComponent CreateGeneral()
@@ -122,17 +138,49 @@ internal static class SettingsEditors
 
     public static StackPanelComponent CreateConnection()
     {
+        SelectComponent backend = new SelectComponent()
+            .SetTitle("chatai.settings.connection.backend")
+            .SetOptions(Backends)
+            .BindValue<SettingsController>(static x => x.Connection.Draft.Backend)
+            .OnChange(nameof(SettingsController.SaveAsync), UIAction.Arg("kind", SettingsController.ConnectionKind));
+
         SwitchComponent contextAuto = Switch("chatai.generation.context.auto", static x => x.Connection.Draft.ContextAuto, SettingsController.ConnectionKind)
             .SetDescription("chatai.generation.context.auto.description");
 
         return Editor(SettingsController.ConnectionKind, static x => x.ConnectionOptions, static x => x.Connection,
             Card(null,
+                backend,
                 Text("chatai.settings.connection.address", static x => x.Connection.Draft.Address, SettingsController.ConnectionKind)
+                    .SetPlaceholder("https://openrouter.ai/api/v1/")
+                    .AsContent(TextInputComponent.PlaceholderProperty)
                     .AddTrailingAction(UIButtons.Icon(AppIcons.Outline(AppIcons.Connect), "chatai.connection.check").OnClickShowingLoading(nameof(SettingsController.CheckEditedConnectionAsync))),
+                new SelectComponent()
+                    .SetTitle("chatai.settings.connection.secret")
+                    .BindOptions<SettingsController>(static x => x.SecretOptions)
+                    .BindValue<SettingsController>(static x => x.Connection.Draft.Secret)
+                    .OnChange(nameof(SettingsController.SaveAsync), UIAction.Arg("kind", SettingsController.ConnectionKind))
+                    .AddTrailingAction(UIIconButtons.New().OnClick(nameof(SettingsController.AskCreateConnectionSecret)))
+                    .HiddenWhen(backend, nameof(BackendKind.KoboldCpp)),
+                new SearchComponent()
+                    .SetTitle("chatai.settings.connection.model")
+                    .SetPlaceholder("chatai.settings.connection.model.placeholder")
+                    .SetAllowFreeText()
+                    .BindOptions<SettingsController>(static x => x.ConnectionModelOptions)
+                    .BindValue<SettingsController>(static x => x.Connection.Draft.Model)
+                    .OnChange(nameof(SettingsController.SaveAsync), UIAction.Arg("kind", SettingsController.ConnectionKind))
+                    .AddTrailingAction(UIIconButtons.Refresh().OnClickShowingLoading(nameof(SettingsController.RefreshConnectionModelsAsync)))
+                    .HiddenWhen(backend, nameof(BackendKind.KoboldCpp)),
+                Switch("chatai.settings.connection.extended-samplers", static x => x.Connection.Draft.ExtendedSamplers, SettingsController.ConnectionKind)
+                    .SetDescription("chatai.settings.connection.extended-samplers.description")
+                    .HiddenWhen(backend, nameof(BackendKind.KoboldCpp)),
+                Switch("chatai.settings.connection.supports-thinking", static x => x.Connection.Draft.SupportsThinking, SettingsController.ConnectionKind)
+                    .SetDescription("chatai.settings.connection.supports-thinking.description")
+                    .ShownWhen(backend, nameof(BackendKind.OpenAIChat)),
                 contextAuto,
                 Number("chatai.generation.context.length", static x => x.Connection.Draft.ContextValue, SettingsController.ConnectionKind, 512, 1048576, 1024)
                     .HiddenWhen(contextAuto),
-                BoundSelect("chatai.generation.format", static x => x.FormatOptions, static x => x.Connection.Draft.Instruct, SettingsController.ConnectionKind),
+                BoundSelect("chatai.generation.format", static x => x.FormatOptions, static x => x.Connection.Draft.Instruct, SettingsController.ConnectionKind)
+                    .HiddenWhen(backend, nameof(BackendKind.OpenAIChat)),
                 BoundSelect("chatai.generation.system-prompt", static x => x.SystemPromptOptions, static x => x.Connection.Draft.SystemPrompt, SettingsController.ConnectionKind),
                 BoundSelect("chatai.generation.prompt", static x => x.PromptOptions, static x => x.Connection.Draft.Prompt, SettingsController.ConnectionKind),
                 BoundSelect("chatai.generation.samplers", static x => x.SamplerOptions, static x => x.Connection.Draft.Samplers, SettingsController.ConnectionKind)
@@ -172,13 +220,6 @@ internal static class SettingsEditors
             UILayout.Stack(16, fields).BindVisibility(path.AppendProperty(nameof(DocumentEditor<,>.Visibility)))
         );
     }
-
-    private static SelectComponent Select(string title, IReadOnlyList<OptionItem> options, Expression<Func<SettingsController, object?>> value, string kind)
-        => new SelectComponent()
-            .SetTitle(title)
-            .SetOptions(options)
-            .BindValue(value)
-            .OnChange(nameof(SettingsController.SaveAsync), UIAction.Arg("kind", kind));
 
     private static TextInputComponent Text(string title, Expression<Func<SettingsController, object?>> value, string kind)
         => new TextInputComponent()
@@ -255,6 +296,13 @@ internal static class SettingsEditors
             .BindValue(value)
             .OnChange(nameof(SettingsController.SaveAsync), UIAction.Arg("kind", kind));
 
+    private static SelectComponent Select(string title, IReadOnlyList<OptionItem> options, Expression<Func<SettingsController, object?>> value, string kind)
+        => new SelectComponent()
+            .SetTitle(title)
+            .SetOptions(options)
+            .BindValue(value)
+            .OnChange(nameof(SettingsController.SaveAsync), UIAction.Arg("kind", kind));
+
     public static StackPanelComponent CreateSystemPrompt()
         => Editor(SettingsController.SystemPromptKind, static x => x.SystemPromptOptions, static x => x.SystemPrompt,
             Card(null,
@@ -288,13 +336,25 @@ internal static class SettingsEditors
         return input;
     }
 
+    public static CodeInputComponent GreetingInput(int rows)
+    {
+        UIMarkdownTextStyle marker = new() { Color = MarkerColor, FontWeight = 600 };
+
+        return MacroInput(null, rows)
+            .SetCompletionTriggers(["{{", "/"])
+            .SetCompletionItems(GreetingCompletions)
+            .AddTokenStyle("/scene", marker)
+            .AddTokenStyle("/char", marker)
+            .AddTokenStyle("/user", marker);
+    }
+
     public static CodeInputComponent StyleMacroCode(CodeInputComponent input)
     {
         UIMarkdownTextStyle speech = new() { Color = SpeechColor };
         UIMarkdownTextStyle control = new() { Color = MacroConditionColor };
         UIMarkdownTextStyle directive = new() { Color = UIThemeColor.Muted, Italic = true };
-        UIMarkdownTextStyle macro = new() { Color = MacroValueColor, FontWeight = 600 };
-        UIMarkdownTextStyle marker = new() { Color = UIThemeColor.Warning, FontWeight = 600 };
+        UIMarkdownTextStyle macro = new() { Color = UIThemeColor.Warning, FontWeight = 600 };
+        UIMarkdownTextStyle marker = new() { Color = MarkerColor, FontWeight = 600 };
 
         return input
             .SetLanguage(UICodeLanguages.Markdown)
@@ -318,8 +378,8 @@ internal static class SettingsEditors
             Card(null,
                 UIForm.Field(Code("chatai.settings.prompt.story", static x => x.Prompt.Draft.StoryString, SettingsController.PromptKind, 18, lineNumbers: true), "chatai.settings.prompt.story.hint"),
                 UIForm.Row(
-                    Text("chatai.settings.prompt.example-separator", static x => x.Prompt.Draft.ExampleSeparator, SettingsController.PromptKind),
-                    Text("chatai.settings.prompt.chat-start", static x => x.Prompt.Draft.ChatStart, SettingsController.PromptKind)
+                    Area("chatai.settings.prompt.example-separator", static x => x.Prompt.Draft.ExampleSeparator, SettingsController.PromptKind, 3),
+                    Area("chatai.settings.prompt.chat-start", static x => x.Prompt.Draft.ChatStart, SettingsController.PromptKind, 3)
                 ),
                 Switch("chatai.generation.include-names", static x => x.Prompt.Draft.IncludeNames, SettingsController.PromptKind)
                     .SetDescription("chatai.generation.include-names.description")
@@ -473,7 +533,7 @@ internal static class SettingsEditors
             new ItemsViewComponent()
                 .SetVerticalScroll(UIScrollMode.Disabled)
                 .BindItems<SettingsController>(static x => x.Secrets)
-                .FilterBy(SettingsController.SecretSearchId, IInputComponent.ValueProperty, nameof(SecretItem.Name))
+                .FilterBy<SecretItem>(SettingsController.SecretSearchId, IInputComponent.ValueProperty, static x => x.Name)
                 .SetSpacing(8)
                 .ConfigureDefaultEmptyTemplate(empty => empty.SetTitle("chatai.secrets.none").SetTitleWrap(true))
                 .SetTemplate(CreateSecretRow())

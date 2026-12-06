@@ -12,10 +12,6 @@ public abstract record Card : NamedDocument
 
     public string Description { get; init; } = string.Empty;
 
-    public string Personality { get; init; } = string.Empty;
-
-    public string Scenario { get; init; } = string.Empty;
-
     /// <summary>An author's note of its own, added to the global one and the chat's.</summary>
     public string? AuthorsNote { get; init; }
 
@@ -26,6 +22,10 @@ public abstract record Card : NamedDocument
 /// <summary>A character the model plays: a card, its first messages, examples and instructions of its own.</summary>
 public sealed record Character : Card
 {
+    public string Personality { get; init; } = string.Empty;
+
+    public string Scenario { get; init; } = string.Empty;
+
     /// <summary>The persona new chats with this character are started as, overriding <see cref="Settings.AppSettings.Persona"/>; <c>null</c> uses the default persona.</summary>
     [JsonPropertyOrder(1)]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

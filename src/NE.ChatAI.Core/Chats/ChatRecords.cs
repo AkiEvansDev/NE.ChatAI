@@ -41,7 +41,7 @@ public static class ChatRecords
             return RawTurns(messages);
 
         Dictionary<string, int> indexById = ChatEditing.IndexMap(messages);
-        Dictionary<string, (int Anchor, int Span, int RecordIndex)>? latestByTag = SelectLatestNonStaleByTag(records, indexById, messages);
+        Dictionary<string, (int Anchor, int Span, int RecordIndex)>? latestByTag = SelectLatestActiveByTag(records, indexById, messages);
         List<(int First, int Last, int Order, ChatRecord Record)> replacements = [];
         Dictionary<int, List<ChatRecord>> insertions = [];
 
@@ -108,7 +108,7 @@ public static class ChatRecords
             }
 
             ChatMessage message = messages[i];
-            turns.Add(new ChatProjectedTurn(new PromptMessage(message.Role, message.Current.Text, message.Current.Thought), message.Id, message.Id));
+            turns.Add(new ChatProjectedTurn(new PromptMessage(message.Role, message.Current.Text, message.Current.Thought, ExpandMacros: message.Greeting), message.Id, message.Id));
             AppendInsertions(turns, insertions, i, message.Id);
         }
 
@@ -122,13 +122,13 @@ public static class ChatRecords
         for (var i = 0; i < messages.Count; i++)
         {
             ChatMessage message = messages[i];
-            turns.Add(new ChatProjectedTurn(new PromptMessage(message.Role, message.Current.Text, message.Current.Thought), message.Id, message.Id));
+            turns.Add(new ChatProjectedTurn(new PromptMessage(message.Role, message.Current.Text, message.Current.Thought, ExpandMacros: message.Greeting), message.Id, message.Id));
         }
 
         return turns;
     }
 
-    private static Dictionary<string, (int Anchor, int Span, int RecordIndex)>? SelectLatestNonStaleByTag(IReadOnlyList<ChatRecord> records, Dictionary<string, int> indexById, IReadOnlyList<ChatMessage> messages)
+    private static Dictionary<string, (int Anchor, int Span, int RecordIndex)>? SelectLatestActiveByTag(IReadOnlyList<ChatRecord> records, Dictionary<string, int> indexById, IReadOnlyList<ChatMessage> messages)
     {
         Dictionary<string, (int Anchor, int Span, int RecordIndex)>? bestByTag = null;
 
@@ -136,8 +136,8 @@ public static class ChatRecords
         {
             ChatRecord record = records[i];
 
-            if (record.Stale
-                || record.Tag is not string tag
+            // Include stale records so a stale latest tag suppresses older backups instead of resurrecting outdated context.
+            if (record.Tag is not string tag
                 || !TryResolveActiveAnchor(record, indexById, messages, out var anchor, out var span)
                 || (record.OneTurn && record.Replaces is not { Count: >= 2 } && anchor != messages.Count - 1))
             {
@@ -271,16 +271,24 @@ public static class ChatRecords
         ArgumentNullException.ThrowIfNull(messages);
         ArgumentNullException.ThrowIfNull(records);
 
-        if (AnchorMessageId(record, messages) is not string anchorId)
-            return null;
+        return messages.Count == 0 ? null : VisibleAnchorMessageId(record, messages, records, ChatEditing.IndexMap(messages));
+    }
 
-        if (record.Tag is not string tag)
-            return anchorId;
-
-        Dictionary<string, int> indexById = ChatEditing.IndexMap(messages);
+    /// <summary>Resolves <paramref name="record"/>'s visible anchor message id using a precomputed message index map.</summary>
+    public static string? VisibleAnchorMessageId(ChatRecord record, IReadOnlyList<ChatMessage> messages, IReadOnlyList<ChatRecord> records, Dictionary<string, int> indexById)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(messages);
+        ArgumentNullException.ThrowIfNull(records);
+        ArgumentNullException.ThrowIfNull(indexById);
 
         if (!TryResolveActiveAnchor(record, indexById, messages, out var ownAnchor, out var ownSpan))
             return null;
+
+        var anchorId = messages[ownAnchor].Id;
+
+        if (record.Tag is not string tag)
+            return anchorId;
 
         var passedSelf = false;
 
@@ -351,16 +359,23 @@ public static class ChatRecords
         return best;
     }
 
-    /// <summary>Counts how many <see cref="MessageRole.User"/> turns stand along <paramref name="messages"/>.</summary>
+    /// <summary>Counts how many player-submitted turns (<see cref="MessageRole.User"/> or standalone <see cref="MessageRole.System"/> scene turns) stand along <paramref name="messages"/>.</summary>
     public static int CountUserTurns(IReadOnlyList<ChatMessage> messages)
     {
         ArgumentNullException.ThrowIfNull(messages);
 
+        return CountPlayerTurnsRange(messages, 0);
+    }
+
+    private static int CountPlayerTurnsRange(IReadOnlyList<ChatMessage> messages, int startIndex)
+    {
         var count = 0;
 
-        for (var i = 0; i < messages.Count; i++)
+        for (var i = Math.Max(0, startIndex); i < messages.Count; i++)
         {
-            if (messages[i].Role == MessageRole.User)
+            MessageRole role = messages[i].Role;
+
+            if (role == MessageRole.User || (role == MessageRole.System && (i + 1 >= messages.Count || messages[i + 1].Role != MessageRole.User)))
                 count++;
         }
 
@@ -421,15 +436,7 @@ public static class ChatRecords
         if (latestAnchor == int.MinValue)
             return null;
 
-        var turns = 0;
-
-        for (var i = Math.Max(0, latestAnchor + 1); i < chat.Messages.Count; i++)
-        {
-            if (chat.Messages[i].Role == MessageRole.User)
-                turns++;
-        }
-
-        return turns;
+        return CountPlayerTurnsRange(chat.Messages, latestAnchor + 1);
     }
 
     /// <summary>Finds the latest active-branch record written by <paramref name="scenarioId"/> along <paramref name="messages"/>, or <c>null</c> when none stands on the branch.</summary>
@@ -538,14 +545,14 @@ public static class ChatRecords
 
     private static void TrimActiveTagHistory(List<ChatRecord> records, string tag, Dictionary<string, int> indexById, IReadOnlyList<ChatMessage> messages)
     {
-        List<(int ListIndex, int Anchor, int Span)> active = [];
+        List<(int ListIndex, int Anchor, int Span, bool Stale)> active = [];
 
         for (var i = 0; i < records.Count; i++)
         {
             if (string.Equals(records[i].Tag, tag, StringComparison.Ordinal)
                 && TryResolveActiveAnchor(records[i], indexById, messages, out var anchor, out var span))
             {
-                active.Add((i, anchor, span));
+                active.Add((i, anchor, span, records[i].Stale));
             }
         }
 
@@ -563,6 +570,25 @@ public static class ChatRecords
 
             return bySpan != 0 ? bySpan : left.ListIndex.CompareTo(right.ListIndex);
         });
+
+        // Keep the newest active record at active[^1]; among older backups, evict stale ones before valid backups.
+        var backupCount = active.Count - 1;
+        active.Sort(0, backupCount, Comparer<(int ListIndex, int Anchor, int Span, bool Stale)>.Create(static (left, right) =>
+        {
+            var byStale = right.Stale.CompareTo(left.Stale);
+
+            if (byStale != 0)
+                return byStale;
+
+            var byAnchor = left.Anchor.CompareTo(right.Anchor);
+
+            if (byAnchor != 0)
+                return byAnchor;
+
+            var bySpan = left.Span.CompareTo(right.Span);
+
+            return bySpan != 0 ? bySpan : left.ListIndex.CompareTo(right.ListIndex);
+        }));
 
         var removeCount = active.Count - MaxActivePerTag;
         List<int> removeIndices = [with(removeCount)];
@@ -692,6 +718,11 @@ public static class ChatRecords
                 if (first == last)
                     continue;
 
+                var shrunkLast = deletedAt == last ? last - 1 : last;
+
+                if (HasIntactRangeBackup(records, indexById, record.Tag, shrunkLast))
+                    continue;
+
                 changed.Add(deletedAt == first
                     ? record with { Replaces = [before[first + 1].Id, before[last].Id], Stale = true }
                     : deletedAt == last
@@ -713,6 +744,27 @@ public static class ChatRecords
         }
 
         return changed ?? records;
+    }
+
+    private static bool HasIntactRangeBackup(IReadOnlyList<ChatRecord> records, Dictionary<string, int> indexById, string? tag, int maxLast)
+    {
+        if (tag is null || maxLast < 0)
+            return false;
+
+        for (var i = 0; i < records.Count; i++)
+        {
+            ChatRecord candidate = records[i];
+
+            if (!candidate.Stale
+                && string.Equals(candidate.Tag, tag, StringComparison.Ordinal)
+                && TryResolveRange(candidate, indexById, out _, out var candidateLast)
+                && candidateLast <= maxLast)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool ReferencesSurvive(ChatRecord record, HashSet<string> survivingIds)
@@ -780,7 +832,7 @@ public static class ChatRecords
 
                 changed ??= ChatEditing.CopyPrefix(records, i);
 
-                if (first < keptCount)
+                if (first < keptCount && !HasIntactRangeBackup(records, indexById, record.Tag, cutoff - 1))
                     changed.Add(record with { Replaces = [before[first].Id, after[Math.Min(last, keptCount - 1)].Id], Stale = true });
             }
             else if (record.After is string afterId && indexById.TryGetValue(afterId, out var afterIndex))
@@ -825,7 +877,10 @@ public static class ChatRecords
                 if (first > upToAt)
                     continue;
 
-                kept.Add(last <= upToAt ? record : record with { Replaces = [before[first].Id, lastKeptId], Stale = true });
+                if (last <= upToAt)
+                    kept.Add(record);
+                else if (!HasIntactRangeBackup(records, indexById, record.Tag, upToAt))
+                    kept.Add(record with { Replaces = [before[first].Id, lastKeptId], Stale = true });
             }
             else if (record.After is string afterId && indexById.TryGetValue(afterId, out var afterIndex))
             {

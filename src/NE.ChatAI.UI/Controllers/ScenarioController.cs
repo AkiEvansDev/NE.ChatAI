@@ -16,9 +16,10 @@ namespace NE.ChatAI.Controllers;
 internal sealed partial class ScenarioController : ShellController
 {
     public const string PageId = "chatai-scenarios-page";
-    public const string PanelId = "chatai-scenario-panel";
+    public const string SelectId = "chatai-scenario-select";
     public const string CanvasId = "chatai-scenario-canvas";
     public const string SaveFormId = "chatai-scenario-form";
+    public const string TriggerDialogKey = "chatai-scenario-trigger";
     public const string RenameDialogKey = "chatai-scenario-rename";
     public const string DeleteDialogKey = "chatai-scenario-delete";
 
@@ -136,6 +137,12 @@ internal sealed partial class ScenarioController : ShellController
     {
         await base.OnAttachedAsync(navigation, cancellationToken).ConfigureAwait(false);
         EnsureCatalogSubscription();
+    }
+
+    protected override async Task OnExternalDataChangedAsync(DataChangeKind kind, CancellationToken cancellationToken)
+    {
+        if ((kind & DataChangeKind.Scenarios) != 0 && !_runs.IsRunning)
+            await LoadScenariosAsync(ScenarioId, cancellationToken).ConfigureAwait(false);
     }
 
     private void EnsureCatalogSubscription()
@@ -332,6 +339,8 @@ internal sealed partial class ScenarioController : ShellController
     [UICommand]
     public async Task SaveMetaAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (ScenarioId is not string id || !Slug.IsValidId(id) || await Data.Scenarios.ReadAsync(id, cancellationToken).ConfigureAwait(false) is not { System: false } current)
             return;
 
@@ -357,6 +366,7 @@ internal sealed partial class ScenarioController : ShellController
     [UICommand]
     public async Task<UICommandResult> RenameAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var creating = _creatingScenario;
         var copySourceId = _copyingScenarioId;
         var id = _renamingId;
@@ -411,6 +421,7 @@ internal sealed partial class ScenarioController : ShellController
     [UICommand]
     public async Task<UICommandResult> DeleteAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var id = _deletingId;
         _deletingId = null;
 
@@ -430,6 +441,7 @@ internal sealed partial class ScenarioController : ShellController
     [UICommand]
     public async Task<UICommandResult> SaveSheetAsync(string? reason, CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         Catalog = ScenarioCatalog.Resolve(Context.Services);
         UINodeDocument sheet = Sheet;
         var targetId = sheet.Key ?? ScenarioId;
@@ -445,7 +457,7 @@ internal sealed partial class ScenarioController : ShellController
 
         var lastChatId = (await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false)).LastChat;
         Chat previewChat = (lastChatId is not null ? await Chats.ReadAsync(lastChatId, cancellationToken).ConfigureAwait(false) : null) ?? new Chat();
-        KoboldCppClients clients = Context.Services.GetRequiredService<KoboldCppClients>();
+        ModelClients clients = Context.Services.GetRequiredService<ModelClients>();
         ScenarioRunScope scope = await ScenarioExecutor.CreateScopeAsync(Context.Services, Data, clients, previewChat, targetId, normalized.Name, sheet, commitToChat: false, _activeGenerations, onStreamChunkAsync: null, cancellationToken, chatId: lastChatId, trigger: normalized.Trigger).ConfigureAwait(false);
 
         _ = await _runs.SavedAsync(Context.SendEffectsAsync, Context.Runtime.InvokeAsync, scope, reason ?? string.Empty, cancellationToken).ConfigureAwait(false);

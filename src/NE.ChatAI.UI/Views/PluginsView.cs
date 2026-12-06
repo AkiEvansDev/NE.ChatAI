@@ -29,8 +29,7 @@ internal sealed class PluginsView : ShellView, IUIViewDefinition
                 UIText.Note("chatai.plugins.install.description"),
                 new TextInputComponent(PluginsController.RepositoryInputId)
                     .SetTitle("chatai.plugins.repository")
-                    .SetPlaceholder("owner/repo or https://github.com/owner/repo")
-                    .AsContent(TextInputComponent.PlaceholderProperty)
+                    .SetPlaceholder("chatai.plugins.repository.placeholder")
                     .SetAutocomplete(UIAutocomplete.Off)
                     .BindValue<PluginsController>(static x => x.RepositoryInput)
                     .OnEnter(nameof(PluginsController.InstallPluginAsync))

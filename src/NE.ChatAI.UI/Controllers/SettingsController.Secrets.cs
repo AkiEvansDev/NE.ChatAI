@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,6 +27,8 @@ internal sealed partial class SettingsController
     public const string SecretSearchId = "chatai-secrets-search";
     public const string SecretDialogKey = "chatai-settings-secret";
 
+    private bool _assignSecretToConnection;
+
     private SecretStore SecretsStore => Context.Services.GetRequiredService<SecretStore>();
 
     [RecursiveMember]
@@ -43,10 +46,15 @@ internal sealed partial class SettingsController
     [RecursiveMember(false)]
     public RecursiveCollection<SecretItem> Secrets { get; } = [];
 
+    [RecursiveMember(false)]
+    public RecursiveCollection<OptionItem> SecretOptions { get; } = [];
+
     private async Task LoadSecretsAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<SecretInfo> items = await SecretsStore.ListAsync(cancellationToken).ConfigureAwait(false);
         Secrets.Clear();
+        SecretOptions.Clear();
+        SecretOptions.Add(new OptionItem { Id = ConnectionDraft.NoneSecretId, Title = "chatai.settings.connection.secret.none" });
 
         for (var i = 0; i < items.Count; i++)
         {
@@ -57,6 +65,7 @@ internal sealed partial class SettingsController
                 Name = info.Name,
                 DeleteVisibility = info.Stored ? UIVisibility.Visible : UIVisibility.Collapsed
             });
+            SecretOptions.Add(new OptionItem { Id = info.Name, Title = info.Name, IsContent = true });
         }
     }
 
@@ -64,8 +73,23 @@ internal sealed partial class SettingsController
     [UICommand]
     public UICommandResult AskCreateSecret()
     {
+        _assignSecretToConnection = false;
         SecretDialogTitle = new UIPhrase("chatai.secrets.new.title");
         SecretName = string.Empty;
+        SecretValue = string.Empty;
+        SecretNameReadOnly = false;
+
+        return UICommandResult.Ok([new OpenDialogEffect(SecretDialogKey)]);
+    }
+
+    /// <summary>Opens the secret creation dialog from the connection editor and links the saved secret to the open connection.</summary>
+    [UICommand]
+    public UICommandResult AskCreateConnectionSecret()
+    {
+        _assignSecretToConnection = true;
+        SecretDialogTitle = new UIPhrase("chatai.secrets.new.title");
+        var suggested = Slug.Of(Connection.Draft.Name);
+        SecretName = suggested.Length > 0 && !string.Equals(suggested, "new", StringComparison.Ordinal) ? suggested : string.Empty;
         SecretValue = string.Empty;
         SecretNameReadOnly = false;
 
@@ -79,6 +103,7 @@ internal sealed partial class SettingsController
         if (!Slug.IsValidId(secretId))
             return UICommandResult.Ok();
 
+        _assignSecretToConnection = false;
         SecretDialogTitle = new UIPhrase("chatai.secrets.edit.title");
         SecretName = secretId;
         SecretValue = string.Empty;
@@ -100,12 +125,20 @@ internal sealed partial class SettingsController
             return Notify("chatai.secrets.empty-value", UIColorStyle.Warning);
 
         var value = SecretValue;
+        var assignToConnection = _assignSecretToConnection;
+        _assignSecretToConnection = false;
         SecretName = string.Empty;
         SecretValue = string.Empty;
         SecretNameReadOnly = false;
 
         await SecretsStore.SetAsync(slug, value, cancellationToken).ConfigureAwait(false);
         await LoadSecretsAsync(cancellationToken).ConfigureAwait(false);
+
+        if (assignToConnection && Connection.Visibility == UIVisibility.Visible)
+        {
+            Connection.Draft.Secret = slug;
+            await SaveAsync(ConnectionKind, cancellationToken).ConfigureAwait(false);
+        }
 
         return UICommandResult.Ok([
             new CloseDialogEffect(SecretDialogKey),

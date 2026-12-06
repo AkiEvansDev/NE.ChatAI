@@ -40,9 +40,11 @@ internal static class GenerationPanel
             Fold("chatai.generation.samplers", true,
                 Select("chatai.generation.samplers.preset", static x => x.SamplerOptions, static x => x.SamplersId, nameof(ShellController.SelectPresetsAsync)),
                 Slider("chatai.samplers.temperature", static x => x.Temperature, 0, 2, 0.05m),
-                Slider("chatai.samplers.min-p", static x => x.MinP, 0, 1, 0.01m),
+                Slider("chatai.samplers.min-p", static x => x.MinP, 0, 1, 0.01m)
+                    .BindVisibility<ShellController>(static x => x.ExtendedSamplersVisibility),
                 Slider("chatai.samplers.top-p", static x => x.TopP, 0, 1, 0.01m),
-                Slider("chatai.samplers.repetition-penalty", static x => x.RepetitionPenalty, 1, 2, 0.01m),
+                Slider("chatai.samplers.repetition-penalty", static x => x.RepetitionPenalty, 1, 2, 0.01m)
+                    .BindVisibility<ShellController>(static x => x.ExtendedSamplersVisibility),
                 seedMode,
                 Number<ShellController>("chatai.samplers.seed-value", static x => x.SeedValue, 0, int.MaxValue, 1, nameof(ShellController.SaveSamplersAsync))
                     .ShownWhen(seedMode, nameof(SeedMode.Fixed)),
@@ -52,7 +54,17 @@ internal static class GenerationPanel
                 Select("chatai.generation.connection", static x => x.ConnectionOptions, static x => x.ConnectionId, nameof(ShellController.SelectConnectionAsync))
                     .AddTrailingAction(UIButtons.Icon(AppIcons.Outline(AppIcons.Connect), "chatai.connection.check").OnClickShowingLoading(nameof(ShellController.CheckConnectionAsync))),
                 UIText.Note().BindDescription<ShellController>(static x => x.ModelLine),
-                Select("chatai.generation.format", static x => x.FormatOptions, static x => x.FormatId, nameof(ShellController.SelectPresetsAsync)),
+                new SearchComponent()
+                    .SetTitle("chatai.settings.connection.model")
+                    .SetPlaceholder("chatai.settings.connection.model.placeholder")
+                    .SetAllowFreeText()
+                    .BindOptions<ShellController>(static x => x.ActiveModelOptions)
+                    .BindValue<ShellController>(static x => x.ActiveModelId)
+                    .BindVisibility<ShellController>(static x => x.ModelSelectorVisibility)
+                    .OnChange(nameof(ShellController.SaveActiveModelAsync))
+                    .AddTrailingAction(UIIconButtons.Refresh().OnClickShowingLoading(nameof(ShellController.RefreshActiveModelsAsync))),
+                Select("chatai.generation.format", static x => x.FormatOptions, static x => x.FormatId, nameof(ShellController.SelectPresetsAsync))
+                    .BindVisibility<ShellController>(static x => x.FormatSelectorVisibility),
                 Select("chatai.generation.system-prompt", static x => x.SystemPromptOptions, static x => x.SystemPromptId, nameof(ShellController.SelectPresetsAsync)),
                 Select("chatai.generation.prompt", static x => x.PromptOptions, static x => x.PromptId, nameof(ShellController.SelectPresetsAsync))
             )

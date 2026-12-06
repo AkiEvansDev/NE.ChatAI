@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using NE.ChatAI.Backends;
 using NE.ChatAI.Connections;
 using NE.ChatAI.Hosting;
 using NE.ChatAI.Prompts;
@@ -13,12 +14,12 @@ using NE.ChatAI.Storage;
 
 namespace NE.ChatAI.Controllers;
 
-/// <summary>Generation side panel: active connection, presets, samplers, thinking toggle, and context length.</summary>
+/// <summary>Generation side panel: active connection, model, presets, samplers, thinking toggle, and context length.</summary>
 internal abstract partial class ShellController
 {
     public const string CustomOptionGroup = "custom";
 
-    private static readonly TimeSpan ModelInfoTimeout = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan ModelInfoTimeout = TimeSpan.FromSeconds(8);
 
     public static IReadOnlyList<OptionItem> SeedModes { get; } =
     [
@@ -31,6 +32,9 @@ internal abstract partial class ShellController
 
     [RecursiveMember(false)]
     public RecursiveCollection<OptionItem> ConnectionOptions { get; } = [];
+
+    [RecursiveMember(false)]
+    public RecursiveCollection<OptionItem> ActiveModelOptions { get; } = [];
 
     [RecursiveMember(false)]
     public RecursiveCollection<OptionItem> FormatOptions { get; } = [];
@@ -46,6 +50,18 @@ internal abstract partial class ShellController
 
     [RecursiveMember]
     public partial string? ConnectionId { get; set; }
+
+    [RecursiveMember]
+    public partial string ActiveModelId { get; set; } = string.Empty;
+
+    [RecursiveMember]
+    public partial UIVisibility ModelSelectorVisibility { get; set; } = UIVisibility.Collapsed;
+
+    [RecursiveMember]
+    public partial UIVisibility FormatSelectorVisibility { get; set; } = UIVisibility.Visible;
+
+    [RecursiveMember]
+    public partial UIVisibility ExtendedSamplersVisibility { get; set; } = UIVisibility.Visible;
 
     [RecursiveMember]
     public partial string? FormatId { get; set; }
@@ -103,12 +119,14 @@ internal abstract partial class ShellController
 
     protected DataFolder Data => Context.Services.GetRequiredService<DataFolder>();
 
+    protected ModelClients Clients => Context.Services.GetRequiredService<ModelClients>();
+
     protected async Task LoadGenerationAsync(CancellationToken cancellationToken)
     {
         await LoadPresetsAsync(runtimeActive: true, cancellationToken).ConfigureAwait(false);
 
-        if (_profile?.Connection.Address is Uri address)
-            Context.Runtime.Start(lifetime => DescribeModelAsync(address, lifetime));
+        if (_profile?.Connection is { Address: not null } connection)
+            Context.Runtime.Start(lifetime => DescribeModelAsync(connection, lifetime));
     }
 
     protected async Task LoadPresetsAsync(bool runtimeActive, CancellationToken cancellationToken)
@@ -153,6 +171,48 @@ internal abstract partial class ShellController
             ordered.Add((stored.Id, stored.Document.Name.Length > 0 ? stored.Document.Name : stored.Id, customGroup));
         }
 
+        SyncOptions(options, ordered, kept);
+    }
+
+    protected static void FillModels(RecursiveCollection<OptionItem> options, IReadOnlyList<BackendModel> models, string? currentModel)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(models);
+
+        List<(string Id, string Title, string? Group)> ordered = [with(models.Count + 1)];
+        HashSet<string> kept = [with(StringComparer.Ordinal)];
+        var trimmedCurrent = currentModel?.Trim();
+
+        if (!string.IsNullOrEmpty(trimmedCurrent))
+        {
+            var inList = false;
+
+            for (var i = 0; i < models.Count; i++)
+            {
+                if (string.Equals(models[i].Id, trimmedCurrent, StringComparison.Ordinal))
+                {
+                    inList = true;
+                    break;
+                }
+            }
+
+            if (!inList && kept.Add(trimmedCurrent))
+                ordered.Add((trimmedCurrent, trimmedCurrent, null));
+        }
+
+        for (var i = 0; i < models.Count; i++)
+        {
+            var id = models[i].Id;
+
+            if (id.Length > 0 && kept.Add(id))
+                ordered.Add((id, id, null));
+        }
+
+        SyncOptions(options, ordered, kept);
+    }
+
+    private static void SyncOptions(RecursiveCollection<OptionItem> options, List<(string Id, string Title, string? Group)> ordered, HashSet<string> kept)
+    {
         for (var i = options.Count - 1; i >= 0; i--)
         {
             if (!kept.Contains(options[i].Id))
@@ -189,10 +249,31 @@ internal abstract partial class ShellController
         ModelLine = profile is null ? new UIPhrase("chatai.connection.none") : null;
 
         if (profile is null)
+        {
+            ActiveModelId = string.Empty;
+            ActiveModelOptions.Clear();
+            ModelSelectorVisibility = UIVisibility.Collapsed;
+            FormatSelectorVisibility = UIVisibility.Visible;
+            ExtendedSamplersVisibility = UIVisibility.Visible;
             return;
+        }
 
-        Thinking = profile.Format.Thought.Enabled;
-        ThinkingAvailable = profile.Format.Thought.IsDefined;
+        BackendCapabilities capabilities = profile.Capabilities;
+        var configuredModel = profile.Connection.Model?.Trim() ?? string.Empty;
+
+        ActiveModelId = configuredModel;
+        FillModels(ActiveModelOptions, [], configuredModel);
+        ModelSelectorVisibility = capabilities.RequiresModel ? UIVisibility.Visible : UIVisibility.Collapsed;
+        FormatSelectorVisibility = capabilities.PromptMode == PromptMode.Text ? UIVisibility.Visible : UIVisibility.Collapsed;
+        ExtendedSamplersVisibility = profile.Connection.Backend == BackendKind.KoboldCpp || profile.Connection.ExtendedSamplers
+            ? UIVisibility.Visible
+            : UIVisibility.Collapsed;
+
+        if (capabilities.RequiresModel && configuredModel.Length > 0)
+            ModelName = ShortModelName(configuredModel);
+
+        Thinking = profile.ThinkingEnabled;
+        ThinkingAvailable = profile.ThinkingAvailable;
         IncludeNames = profile.Prompt.IncludeNames;
         ContextAuto = profile.Connection.ContextLength.Auto;
         ContextValue = profile.Connection.ContextLength.Value;
@@ -211,49 +292,110 @@ internal abstract partial class ShellController
     protected virtual Task OnProfileLoadedAsync(ActiveProfile? profile, bool runtimeActive, CancellationToken cancellationToken)
         => Task.CompletedTask;
 
-    private async Task DescribeModelAsync(Uri address, CancellationToken lifetime)
+    private async Task DescribeModelAsync(ConnectionProfile connection, CancellationToken lifetime)
     {
-        (var model, UIPhrase line, _, _) = await QueryModelAsync(address, lifetime).ConfigureAwait(false);
+        (var model, UIPhrase? line, _, _, IReadOnlyList<BackendModel> models) = await QueryModelAsync(connection, refreshCatalog: false, lifetime).ConfigureAwait(false);
 
         await Context.Runtime.InvokeAsync(() =>
         {
-            if (_profile?.Connection.Address != address)
+            if (_profile?.Connection.Address != connection.Address || _profile?.Connection.Backend != connection.Backend)
                 return;
+
+            if (BackendCapabilities.Of(connection.Backend).RequiresModel)
+                FillModels(ActiveModelOptions, models, _profile.Connection.Model);
 
             ModelName = model;
             ModelLine = line;
         }, lifetime).ConfigureAwait(false);
     }
 
-    private async Task<(string? Model, UIPhrase Line, UIPhrase Toast, UIColorStyle Style)> QueryModelAsync(Uri address, CancellationToken cancellationToken)
+    protected async Task<(string? Model, UIPhrase? Line, UIPhrase Toast, UIColorStyle Style, IReadOnlyList<BackendModel> Models)> QueryModelAsync(ConnectionProfile connection, bool refreshCatalog, CancellationToken cancellationToken)
     {
         try
         {
-            KoboldCppClients clients = Context.Services.GetRequiredService<KoboldCppClients>();
-            // Wait for any active reply or scenario call on the same HTTP/1.0 server before starting the probe clock.
-            using IDisposable serverSlot = await clients.AcquireSlotAsync(address, cancellationToken).ConfigureAwait(false);
+            using IDisposable serverSlot = await Clients.AcquireSlotAsync(connection, cancellationToken).ConfigureAwait(false);
             using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(ModelInfoTimeout);
-            Backends.KoboldCpp.KoboldCppClient kobold = clients.For(address);
-            var rawModel = await kobold.GetModelAsync(timeout.Token).ConfigureAwait(false);
-            clients.CacheFor(address).UseModel(rawModel);
-            var model = ShortModelName(rawModel).Trim();
-            var modelName = model.Length > 0 ? model : null;
-            var context = await kobold.GetContextLengthAsync(timeout.Token).ConfigureAwait(false);
+            IReadOnlyList<BackendModel> models = await Clients.ListModelsAsync(connection, refreshCatalog, timeout.Token).ConfigureAwait(false);
+            BackendCapabilities capabilities = BackendCapabilities.Of(connection.Backend);
 
-            return (
-                modelName,
-                UIPhrase.Of("chatai.model.line", ("model", model), ("context", context)),
-                UIPhrase.Of("chatai.connection.connected", ("model", model), ("context", context)),
-                UIColorStyle.Success
-            );
+            if (!capabilities.RequiresModel)
+            {
+                var rawModel = models.Count > 0 ? models[0].Id : string.Empty;
+                var shortModel = ShortModelName(rawModel).Trim();
+                var modelName = shortModel.Length > 0 ? shortModel : null;
+                var context = models.Count > 0 && models[0].ContextLength is int reported ? reported : 0;
+
+                return (
+                    modelName,
+                    UIPhrase.Of("chatai.model.line", ("model", shortModel), ("context", context)),
+                    UIPhrase.Of("chatai.connection.connected", ("model", shortModel), ("context", context)),
+                    UIColorStyle.Success,
+                    models
+                );
+            }
+
+            var chosen = connection.Model?.Trim() ?? string.Empty;
+            BackendModel? matched = FindModel(models, chosen);
+
+            if (chosen.Length > 0)
+            {
+                var display = ShortModelName(chosen);
+
+                if (matched?.ContextLength is int modelContext && modelContext > 0)
+                {
+                    return (
+                        display,
+                        UIPhrase.Of("chatai.model.line", ("model", display), ("context", modelContext)),
+                        UIPhrase.Of("chatai.connection.connected", ("model", display), ("context", modelContext)),
+                        UIColorStyle.Success,
+                        models
+                    );
+                }
+
+                return (
+                    display,
+                    UIPhrase.Text(display),
+                    UIPhrase.Of("chatai.connection.connected.model", ("model", display)),
+                    UIColorStyle.Success,
+                    models
+                );
+            }
+
+            UIPhrase available = UIPhrase.Of("chatai.connection.connected.models", ("count", models.Count));
+
+            return (null, available, available, UIColorStyle.Success, models);
         }
         catch (Exception exception) when (exception is HttpRequestException || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
-            UIPhrase unreachable = new("chatai.backend.unreachable");
+            UIPhrase failure = exception is BackendException && !string.IsNullOrWhiteSpace(exception.Message)
+                ? UIPhrase.Of("chatai.backend.failed", ("error", exception.Message))
+                : new UIPhrase("chatai.backend.unreachable");
 
-            return (null, unreachable, unreachable, UIColorStyle.Danger);
+            return (
+                BackendCapabilities.Of(connection.Backend).RequiresModel && !string.IsNullOrWhiteSpace(connection.Model) ? ShortModelName(connection.Model.Trim()) : null,
+                new UIPhrase("chatai.backend.unreachable"),
+                failure,
+                UIColorStyle.Danger,
+                []
+            );
         }
+    }
+
+    protected static BackendModel? FindModel(IReadOnlyList<BackendModel> models, string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return null;
+
+        var trimmed = id.Trim();
+
+        for (var i = 0; i < models.Count; i++)
+        {
+            if (string.Equals(models[i].Id, trimmed, StringComparison.OrdinalIgnoreCase))
+                return models[i];
+        }
+
+        return null;
     }
 
     protected static string ShortModelName(string model)
@@ -267,7 +409,9 @@ internal abstract partial class ShellController
 
             if (rawModel is null)
             {
-                ModelName = null;
+                if (!_profile.Capabilities.RequiresModel)
+                    ModelName = null;
+
                 ModelLine = new UIPhrase("chatai.backend.unreachable");
                 return;
             }
@@ -275,20 +419,25 @@ internal abstract partial class ShellController
             var model = ShortModelName(rawModel).Trim();
             ModelName = model.Length > 0 ? model : null;
 
-            if (ModelName is not null && serverContextLength is int context)
-                ModelLine = UIPhrase.Of("chatai.model.line", ("model", model), ("context", context));
+            if (ModelName is not null)
+            {
+                ModelLine = serverContextLength is int context
+                    ? UIPhrase.Of("chatai.model.line", ("model", model), ("context", context))
+                    : UIPhrase.Text(model);
+            }
         }, cancellationToken);
 
     [UICommand]
     public void LoadGenerationPanel()
     {
-        if (_profile?.Connection.Address is Uri address)
-            Context.Runtime.Start(lifetime => DescribeModelAsync(address, lifetime));
+        if (_profile?.Connection is { Address: not null } connection)
+            Context.Runtime.Start(lifetime => DescribeModelAsync(connection, lifetime));
     }
 
     [UICommand]
     public async Task SelectConnectionAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
 
         await Data.WriteSettingsAsync(settings with { Connection = ConnectionId }, cancellationToken).ConfigureAwait(false);
@@ -297,18 +446,25 @@ internal abstract partial class ShellController
 
     [UICommand]
     public Task<UICommandResult> CheckConnectionAsync(CancellationToken cancellationToken)
-        => _profile?.Connection.Address is Uri address
-            ? ProbeConnectionAsync(address, updateModelLine: true, cancellationToken)
+        => _profile?.Connection is { Address: not null } connection
+            ? ProbeConnectionAsync(connection, updateModelLine: true, refreshCatalog: true, cancellationToken)
             : Task.FromResult(Notify("chatai.connection.none", UIColorStyle.Warning));
 
-    protected async Task<UICommandResult> ProbeConnectionAsync(Uri address, bool updateModelLine, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(address);
+    [UICommand]
+    public Task<UICommandResult> RefreshActiveModelsAsync(CancellationToken cancellationToken)
+        => CheckConnectionAsync(cancellationToken);
 
-        (var model, UIPhrase line, UIPhrase toast, UIColorStyle style) = await QueryModelAsync(address, cancellationToken).ConfigureAwait(false);
+    protected async Task<UICommandResult> ProbeConnectionAsync(ConnectionProfile connection, bool updateModelLine, bool refreshCatalog, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        (var model, UIPhrase? line, UIPhrase toast, UIColorStyle style, IReadOnlyList<BackendModel> models) = await QueryModelAsync(connection, refreshCatalog, cancellationToken).ConfigureAwait(false);
 
         if (updateModelLine)
         {
+            if (BackendCapabilities.Of(connection.Backend).RequiresModel)
+                FillModels(ActiveModelOptions, models, connection.Model);
+
             ModelName = model;
             ModelLine = line;
         }
@@ -317,8 +473,30 @@ internal abstract partial class ShellController
     }
 
     [UICommand]
+    public async Task SaveActiveModelAsync(CancellationToken cancellationToken)
+    {
+        using IDisposable originScope = TrackWriteOrigin();
+
+        if (_profile is null)
+            return;
+
+        var trimmed = ActiveModelId.Trim();
+        var nextModel = trimmed.Length == 0 ? null : trimmed;
+        var supportsThinking = _profile.Connection.SupportsThinking;
+
+        if (!string.Equals(nextModel, _profile.Connection.Model, StringComparison.Ordinal) && Clients.FindCachedModel(_profile.Connection with { Model = nextModel }) is BackendModel known)
+            supportsThinking = known.SupportsThinking;
+
+        ConnectionProfile updated = _profile.Connection with { Model = nextModel, SupportsThinking = supportsThinking };
+        await Data.Connections.WriteAsync(_profile.ConnectionId, updated, cancellationToken).ConfigureAwait(false);
+        await LoadGenerationAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    [UICommand]
     public async Task SelectPresetsAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_profile is null)
             return;
 
@@ -329,6 +507,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task SaveSamplersAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_profile?.Connection.Samplers is not string id)
             return;
 
@@ -349,7 +529,20 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task SaveThinkingAsync(CancellationToken cancellationToken)
     {
-        if (_profile?.Connection.Instruct is not string id)
+        using IDisposable originScope = TrackWriteOrigin();
+
+        if (_profile is null)
+            return;
+
+        if (_profile.Capabilities.PromptMode == PromptMode.Messages)
+        {
+            ConnectionProfile updated = _profile.Connection with { Thinking = Thinking };
+            await Data.Connections.WriteAsync(_profile.ConnectionId, updated, cancellationToken).ConfigureAwait(false);
+            _profile = _profile with { Connection = updated };
+            return;
+        }
+
+        if (_profile.Connection.Instruct is not string id)
             return;
 
         ModelFormat format = _profile.Format with { Thought = _profile.Format.Thought with { Enabled = Thinking } };
@@ -361,6 +554,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task SaveIncludeNamesAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_profile?.Connection.Prompt is not string id)
             return;
 
@@ -373,6 +568,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task SaveContextAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_profile is null)
             return;
 

@@ -50,6 +50,7 @@ internal sealed partial class SettingsController
     [UICommand]
     public async Task SavePhrasesAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
 
         await Data.WriteSettingsAsync(settings with { Phrases = [.. Phrases.Select(static phrase => phrase.Text).Where(static text => !string.IsNullOrWhiteSpace(text))] }, cancellationToken).ConfigureAwait(false);

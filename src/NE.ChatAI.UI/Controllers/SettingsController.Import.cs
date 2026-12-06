@@ -48,6 +48,8 @@ internal sealed partial class SettingsController
     [UICommand]
     public async Task ImportAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (string.IsNullOrWhiteSpace(ImportSelectionId))
             return;
 
@@ -139,6 +141,12 @@ internal sealed partial class SettingsController
 
     private async Task<bool> ImportArchiveAsync(UIUploadFile file, byte[] content, CancellationToken cancellationToken)
     {
+        if (Activity.IsAnyGenerating)
+        {
+            Report(file, new UIPhrase("chatai.chat.busy"));
+            return false;
+        }
+
         DataArchiveImportSummary summary = await DataArchive.ImportAsync(Data, content, cancellationToken).ConfigureAwait(false);
 
         if (summary.IsEmpty)
@@ -173,7 +181,17 @@ internal sealed partial class SettingsController
             using JsonDocument json = JsonDocument.Parse(DocumentJson.StripBom(content).ToArray());
             JsonElement root = json.RootElement;
 
-            return root.ValueKind == JsonValueKind.Object && (root.TryGetProperty("spec", out _) || root.TryGetProperty("first_mes", out _));
+            if (root.ValueKind != JsonValueKind.Object)
+                return false;
+
+            if (root.TryGetProperty("spec", out _) || root.TryGetProperty("first_mes", out _))
+                return true;
+
+            return root.TryGetProperty("name", out JsonElement name)
+                && name.ValueKind == JsonValueKind.String
+                && !string.IsNullOrWhiteSpace(name.GetString())
+                && root.TryGetProperty("description", out _)
+                && (root.TryGetProperty("personality", out _) || root.TryGetProperty("scenario", out _) || root.TryGetProperty("mes_example", out _));
         }
         catch (JsonException)
         {
@@ -274,6 +292,7 @@ internal sealed partial class SettingsController
 
     private async Task<int> ApplyDefaultsAsync(bool overwrite, CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var written = await DefaultDocuments.LayDownAsync(Data, cancellationToken, overwrite).ConfigureAwait(false);
 
         await LoadGenerationAsync(cancellationToken).ConfigureAwait(false);
@@ -292,6 +311,9 @@ internal sealed partial class SettingsController
     [UICommand]
     public async Task<UICommandResult> RestoreDefaultsAsync(CancellationToken cancellationToken)
     {
+        if (Activity.IsAnyGenerating)
+            return UICommandResult.Ok([new CloseDialogEffect(RestoreDefaultsDialogKey), new ShowNotificationEffect("chatai.chat.busy", UIColorStyle.Info)]);
+
         var written = await ApplyDefaultsAsync(overwrite: true, cancellationToken).ConfigureAwait(false);
         UIPhrase said = UIPhrase.Of("chatai.import.defaults.restored", ("count", written));
 

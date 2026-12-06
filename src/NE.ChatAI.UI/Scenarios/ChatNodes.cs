@@ -7,7 +7,7 @@ using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using NE.ChatAI.Backends.KoboldCpp;
+using NE.ChatAI.Backends;
 using NE.ChatAI.Characters;
 using NE.ChatAI.Chats;
 using NE.ChatAI.Connections;
@@ -177,7 +177,7 @@ internal sealed class WorldNode : IGraphNode
         }
 
         IReadOnlyList<PromptMessage> history = ChatRecords.ProjectHistory(scope.Chat.Messages, scope.Chat.Records);
-        IReadOnlyList<WorldArticle> articles = WorldInfo.ArticlesOf(world, history, scope.PendingOutgoingDraft);
+        IReadOnlyList<WorldArticle> articles = WorldInfo.ArticlesOf(world, history, scope.PendingOutgoingDraft, scope.CharacterName, scope.UserName);
         var skipOverview = !string.IsNullOrWhiteSpace(world.Description) ? 1 : 0;
         var enabledTexts = new string[Math.Max(0, articles.Count - skipOverview)];
 
@@ -256,9 +256,9 @@ internal sealed class RecordNode : IGraphNode
         ScenarioRunScope scope = ScenarioRunScope.From(context);
         var beforeAnchorId = scope.ResolveOverwrittenAnchor(Tag);
         ChatRecord? record = ChatRecords.FindByTag(scope.Chat.Messages, scope.Chat.Records, Tag, beforeAnchorId);
-        Found = record is not null;
+        Found = record is { Stale: false };
         Stale = record?.Stale ?? false;
-        Text = record?.Text ?? Fallback;
+        Text = record is { Stale: false } ? record.Text : Fallback;
     }
 }
 
@@ -465,7 +465,7 @@ internal sealed class TriggerMatchNode : IGraphNode
         List<string> texts = [with(projected.Count - start + 1)];
 
         for (var i = start; i < projected.Count; i++)
-            texts.Add(projected[i].Text);
+            texts.Add(WorldInfo.ExpandMessageText(projected[i], scope.CharacterName, scope.UserName));
 
         if (scope.PendingOutgoingDraft is string pendingDraft)
             texts.Add(pendingDraft);
@@ -898,6 +898,13 @@ internal sealed class ModelCallNode : IGraphNodeAsync
             return;
         }
 
+        if (scope.SkipIfReplacementSliceEmpty(context))
+        {
+            Text = string.Empty;
+            Thought = string.Empty;
+            return;
+        }
+
         if (Prompt is null)
             throw new UINodeFailureException("No prompt is wired into Model call.");
 
@@ -907,9 +914,10 @@ internal sealed class ModelCallNode : IGraphNodeAsync
             throw new UINodeFailureException($"The connection '{profile.Connection.Name}' has no server address.");
 
         SamplerPreset samplers = ApplyOverrides(await ResolveSamplersAsync(scope, profile.Samplers, cancellationToken).ConfigureAwait(false));
-        ModelFormat format = ApplyThinking(profile.Format);
-        DraftWriteMode? draftMode = scope.ResolveDraftWriteMode(context.NodeId);
-        var feedsDraft = draftMode is not null;
+        bool? overrideThinking = Thinking == ScenarioThinking.FromProfile ? null : Thinking == ScenarioThinking.On;
+        ModelFormat? effectiveFormat = profile.Capabilities.PromptMode == PromptMode.Text ? ApplyThinking(profile.Format) : null;
+        (DraftWriteMode? draftMode, var feedsDraftDirectly) = scope.ResolveDraftTarget(context.NodeId);
+        var feedsDraft = feedsDraftDirectly;
         var impersonating = draftMode == DraftWriteMode.Continue;
         var continuingDraft = impersonating && scope.InitialDraft.Length > 0;
         var hasTopContent = Prompt.Spec.SystemPrompt.Length > 0 || Prompt.Spec.Character is not null || Prompt.Spec.Persona is not null || Prompt.Spec.Lore.Count > 0;
@@ -924,42 +932,88 @@ internal sealed class ModelCallNode : IGraphNodeAsync
             Prompt = promptPreset,
             Instruction = instruction,
             ReplySpeaker = impersonating && string.IsNullOrEmpty(Prompt.Spec.ReplySpeaker) ? scope.UserName : Prompt.Spec.ReplySpeaker,
+            ReplyRole = impersonating ? PromptRole.User : Prompt.Spec.ReplyRole,
             Continuation = continuingDraft ? scope.InitialDraft : Prompt.Spec.Continuation
         };
 
-        KoboldCppClient kobold = scope.Clients.For(address);
-        using IDisposable serverSlot = await scope.Clients.AcquireSlotAsync(address, cancellationToken).ConfigureAwait(false);
-        ResolvedContext resolvedContext = await ContextLengths.ResolveAsync(profile.Connection, kobold, cancellationToken).ConfigureAwait(false);
+        IChatBackend backend;
+
+        try
+        {
+            backend = await scope.Clients.ForAsync(profile.Connection, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException exception)
+        {
+            throw new UINodeFailureException(exception.Message);
+        }
+
+        using IDisposable serverSlot = await scope.Clients.AcquireSlotAsync(profile.Connection, cancellationToken).ConfigureAwait(false);
+        ResolvedContext resolvedContext = await scope.Clients.ResolveContextAsync(profile.Connection, backend, cancellationToken).ConfigureAwait(false);
 
         if (resolvedContext.ServerAway)
             throw new UINodeFailureException($"The model server at '{address}' did not answer.");
 
-        var model = await KoboldCppClients.TryGetModelNameAsync(kobold, cancellationToken).ConfigureAwait(false);
-        BuiltPrompt built = await scope.Clients.BuildPromptWithFallbackAsync(spec, format, resolvedContext.Length, samplers.ReplyLength, address, kobold, model, cancellationToken).ConfigureAwait(false);
+        var model = await scope.Clients.ResolveModelNameAsync(profile.Connection, backend, cancellationToken).ConfigureAwait(false);
+
+        if (profile.Capabilities.RequiresModel && string.IsNullOrWhiteSpace(model))
+            throw new UINodeFailureException($"The connection '{profile.Connection.Name}' has no model selected.");
+
+        BuiltPrompt built = await scope.Clients.BuildPromptWithFallbackAsync(spec, profile.Connection, effectiveFormat, resolvedContext.Length, samplers.ReplyLength, backend, model, cancellationToken).ConfigureAwait(false);
         SeedChoice seed = Seeds.Pick(samplers.Seed, scope.Chat.Seed, regenerate: false);
         var genKey = $"ne_{Guid.NewGuid():N}";
-        KoboldGenerateRequest request = KoboldGenerateRequest.From(built.Text, samplers, resolvedContext.Length, seed.Seed, format.AllStopSequences(), genKey);
-        ReplyReader reader = new(continuingDraft ? new ThoughtFormat() : format.Thought, impersonating && !continuingDraft ? scope.UserName : null);
+        var thinkingFlag = profile.ResolveThinking(continuingDraft, overrideThinking);
+        BackendGenerateRequest request = new()
+        {
+            Model = model,
+            Prompt = built,
+            Samplers = samplers,
+            ContextLength = resolvedContext.Length,
+            Seed = seed.Seed,
+            StopSequences = effectiveFormat?.AllStopSequences() ?? [],
+            ExtendedSamplers = profile.Connection.ExtendedSamplers,
+            Thinking = thinkingFlag,
+            AbortKey = genKey
+        };
+        var replySpeaker = impersonating && !continuingDraft ? scope.UserName : null;
+        ReplyReader reader = new(
+            profile.EffectiveThoughtFormat(continuingDraft, overrideThinking),
+            replySpeaker,
+            effectiveFormat?.OpensWithSpeaker(replySpeaker, promptPreset.IncludeNames) == true
+        );
         StringBuilder sent = new();
+        TokenUsage? streamUsage = null;
         Stopwatch clock = new();
         double? promptSeconds = null;
         var anchorId = scope.ResolveStreamingAnchor(context.NodeId);
         DateTimeOffset started = DateTimeOffset.UtcNow;
 
         await context.ReportAsync("Generating…", 0.1).ConfigureAwait(false);
-        using IDisposable? active = scope.ActiveGenerations?.Track(kobold, genKey);
+        using IDisposable? active = scope.ActiveGenerations?.Track(backend, genKey);
         clock.Start();
 
         try
         {
-            await foreach (var piece in kobold.StreamAsync(request, cancellationToken).ConfigureAwait(false))
+            await foreach (BackendDelta delta in backend.StreamAsync(request, cancellationToken).ConfigureAwait(false))
             {
-                if (piece.Length > 0)
+                if (delta.Usage is TokenUsage reportedUsage)
+                    streamUsage = reportedUsage;
+
+                var changed = false;
+
+                if (!string.IsNullOrEmpty(delta.Thought))
+                {
                     promptSeconds ??= clock.Elapsed.TotalSeconds;
+                    changed |= reader.AppendThought(delta.Thought);
+                }
 
-                _ = sent.Append(piece);
+                if (!string.IsNullOrEmpty(delta.Text))
+                {
+                    promptSeconds ??= clock.Elapsed.TotalSeconds;
+                    _ = sent.Append(delta.Text);
+                    changed |= reader.Append(delta.Text);
+                }
 
-                if (!reader.Append(piece))
+                if (!changed)
                     continue;
 
                 if (anchorId is not null && scope.OnStreamChunkAsync is not null)
@@ -985,8 +1039,7 @@ internal sealed class ModelCallNode : IGraphNodeAsync
         }
 
         _ = reader.Complete();
-        (var replyTokens, TokenCounts replyCounts) = await KoboldCppClients.CountReplyAsync(kobold, sent.ToString(), built).ConfigureAwait(false);
-        bool? thinkingFlag = format.Thought.IsDefined ? !continuingDraft && format.Thought.Enabled : null;
+        (IReadOnlyDictionary<string, int> promptBlocks, var replyTokens, TokenCounts counts) = await ModelClients.FinalizeCountsAsync(backend, profile.Connection, sent.ToString(), built, streamUsage).ConfigureAwait(false);
         GenerationRecord record = new()
         {
             Id = ChatLibrary.NewMessageId(),
@@ -995,20 +1048,21 @@ internal sealed class ModelCallNode : IGraphNodeAsync
             Connection = profile.ConnectionId,
             Model = model,
             ContextLength = resolvedContext.Length,
-            Samplers = GenerationSamplers.From(samplers, seed.Seed, thinkingFlag),
-            PromptTokens = built.Blocks,
+            Samplers = GenerationSamplers.From(samplers, seed.Seed, thinkingFlag, profile.Connection.Backend, profile.Connection.ExtendedSamplers),
+            PromptTokens = promptBlocks,
             ReplyTokens = replyTokens,
-            Counts = replyCounts == TokenCounts.Exact ? built.Counts : TokenCounts.Approximate,
+            Counts = counts,
             Started = started,
             PromptSeconds = promptSeconds,
             Seconds = clock.Elapsed.TotalSeconds
         };
 
         scope.RecordGeneration(context.NodeId, record, reader.Thought.Length == 0 ? null : reader.Thought);
-        Text = (continuingDraft ? scope.InitialDraft + reader.Text : reader.Text).Trim();
+        Text = (continuingDraft && feedsDraftDirectly ? scope.InitialDraft + reader.Text : reader.Text).Trim();
         Thought = reader.Thought.Trim();
 
-        await context.LogAsync(string.Create(CultureInfo.InvariantCulture, $"{built.Tokens} prompt + {replyTokens} reply tokens in {clock.Elapsed.TotalSeconds:F1} s.")).ConfigureAwait(false);
+        var totalPrompt = record.PromptTokenCount;
+        await context.LogAsync(string.Create(CultureInfo.InvariantCulture, $"{totalPrompt} prompt + {replyTokens} reply tokens in {clock.Elapsed.TotalSeconds:F1} s.")).ConfigureAwait(false);
     }
 
     private Task<ActiveProfile> ResolveProfileAsync(ScenarioRunScope scope, CancellationToken cancellationToken)
@@ -1278,8 +1332,9 @@ internal sealed class WriteDraftNode : IGraphNode
             return;
 
         (var generationId, _) = scope.ResolveSourceGeneration(context.NodeId);
-        var combined = Mode == DraftWriteMode.Continue && generationId is null && scope.InitialDraft.Length > 0
-            ? scope.InitialDraft + Text
+        var modelPrependedDraft = generationId is not null && scope.HasDirectModelInput(context.NodeId);
+        var combined = Mode == DraftWriteMode.Continue && !modelPrependedDraft && scope.InitialDraft.Length > 0
+            ? JoinContinuedDraft(scope.InitialDraft, Text)
             : Text;
         var cleaned = combined.Trim();
 
@@ -1294,6 +1349,16 @@ internal sealed class WriteDraftNode : IGraphNode
 
         var continued = Mode == DraftWriteMode.Continue && scope.InitialDraft.Length > 0;
         scope.StageDraft(cleaned, generationId, continued);
+    }
+
+    private static string JoinContinuedDraft(string initial, string continuation)
+    {
+        if (continuation.Length == 0)
+            return initial;
+
+        return char.IsWhiteSpace(initial[^1]) || char.IsWhiteSpace(continuation[0]) || continuation[0] is '.' or ',' or '!' or '?' or ';' or ':'
+            ? initial + continuation
+            : $"{initial} {continuation}";
     }
 }
 

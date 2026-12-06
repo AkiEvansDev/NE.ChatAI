@@ -60,7 +60,7 @@ internal static class WorldView
                 .SetVerticalScroll(UIScrollMode.Disabled)
                 .SetLayoutType(UIItemsLayoutType.Accordion)
                 .BindItems<ShellController>(static x => x.WorldArticles)
-                .FilterBy(ArticleSearchId, IInputComponent.ValueProperty, nameof(ArticleItem.SearchText))
+                .FilterBy<ArticleItem>(ArticleSearchId, IInputComponent.ValueProperty, static x => x.SearchText)
                 .ConfigureDefaultEmptyTemplate(empty => empty.SetTitle("chatai.world.articles.none").SetTitleWrap(true))
                 .SetTemplate(CardEditor.Fold(nameof(ShellController.SaveCardAsync), nameof(ShellController.RemoveArticleAsync), "articleId",
                         UIForm.Field(new TextInputComponent()

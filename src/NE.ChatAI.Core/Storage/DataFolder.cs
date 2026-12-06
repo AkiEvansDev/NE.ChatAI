@@ -13,17 +13,65 @@ using NE.ChatAI.Settings;
 
 namespace NE.ChatAI.Storage;
 
+/// <summary>Categories of persisted data notified through <see cref="DataFolder.Changed"/>.</summary>
+[Flags]
+public enum DataChangeKind
+{
+    None = 0,
+    Settings = 1 << 0,
+    Presets = 1 << 1,
+    Cards = 1 << 2,
+    Scenarios = 1 << 3,
+    Chats = 1 << 4,
+    All = Settings | Presets | Cards | Scenarios | Chats
+}
+
+/// <summary>Payload of <see cref="DataFolder.Changed"/> naming the mutated slices and optional originating caller.</summary>
+public sealed class DataChangedEventArgs(DataChangeKind kind, object? origin) : EventArgs
+{
+    public DataChangeKind Kind { get; } = kind;
+
+    public object? Origin { get; } = origin;
+}
+
 /// <summary>The data folder and a store for each kind of document in it (<c>docs/STORAGE.md</c>).</summary>
 public sealed class DataFolder : IDisposable
 {
     private sealed record CachedSettings(long LastWriteTicks, long Length, AppSettings Settings);
 
+    private sealed class NoopScope : IDisposable
+    {
+        public static readonly NoopScope Instance = new();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class OriginScope(object? previous) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+            CurrentOrigin.Value = previous;
+        }
+    }
+
     private const string SettingsFile = "settings.json";
+    private static readonly AsyncLocal<object?> CurrentOrigin = new();
 
     private readonly SemaphoreSlim _settingsWrite = new(1, 1);
     private readonly Lock _settingsCacheLock = new();
     private CachedSettings? _cachedSettings;
     private long _settingsGeneration;
+
+    /// <summary>Raised when documents, pictures, or settings in this folder change, carrying the originating caller when scoped.</summary>
+    public event EventHandler<DataChangedEventArgs>? Changed;
 
     public DataFolder(string root)
     {
@@ -33,16 +81,37 @@ public sealed class DataFolder : IDisposable
         _ = Directory.CreateDirectory(Root);
         AtomicFile.SweepTemporaries(Root);
 
-        Connections = new DocumentStore<ConnectionProfile>(Path.Combine(Root, "connections"));
-        ModelFormats = new DocumentStore<ModelFormat>(Path.Combine(Root, "instruct"));
-        SystemPrompts = new DocumentStore<SystemPromptPreset>(Path.Combine(Root, "sysprompts"));
-        Prompts = new DocumentStore<PromptPreset>(Path.Combine(Root, "prompts"));
-        Samplers = new DocumentStore<SamplerPreset>(Path.Combine(Root, "samplers"));
-        Characters = new DocumentStore<Character>(Path.Combine(Root, "characters"), "character");
-        Personas = new DocumentStore<Persona>(Path.Combine(Root, "personas"), "persona");
-        Worlds = new DocumentStore<World>(Path.Combine(Root, "worlds"), "world");
-        Scenarios = new DocumentStore<Scenario>(Path.Combine(Root, "graphs"));
-        Chats = new DocumentStore<Chat>(Path.Combine(Root, "chats"));
+        Connections = new DocumentStore<ConnectionProfile>(Path.Combine(Root, "connections"), onChanged: _ => NotifyChanged(DataChangeKind.Presets));
+        ModelFormats = new DocumentStore<ModelFormat>(Path.Combine(Root, "instruct"), onChanged: _ => NotifyChanged(DataChangeKind.Presets));
+        SystemPrompts = new DocumentStore<SystemPromptPreset>(Path.Combine(Root, "sysprompts"), onChanged: _ => NotifyChanged(DataChangeKind.Presets));
+        Prompts = new DocumentStore<PromptPreset>(Path.Combine(Root, "prompts"), onChanged: _ => NotifyChanged(DataChangeKind.Presets));
+        Samplers = new DocumentStore<SamplerPreset>(Path.Combine(Root, "samplers"), onChanged: _ => NotifyChanged(DataChangeKind.Presets));
+        Characters = new DocumentStore<Character>(Path.Combine(Root, "characters"), "character", onChanged: _ => NotifyChanged(DataChangeKind.Cards));
+        Personas = new DocumentStore<Persona>(Path.Combine(Root, "personas"), "persona", onChanged: _ => NotifyChanged(DataChangeKind.Cards));
+        Worlds = new DocumentStore<World>(Path.Combine(Root, "worlds"), "world", onChanged: _ => NotifyChanged(DataChangeKind.Cards));
+        Scenarios = new DocumentStore<Scenario>(Path.Combine(Root, "graphs"), onChanged: _ => NotifyChanged(DataChangeKind.Scenarios));
+        Chats = new DocumentStore<Chat>(Path.Combine(Root, "chats"), maxCachedEntries: 24, onChanged: _ => NotifyChanged(DataChangeKind.Chats));
+    }
+
+    /// <summary>Tags <see cref="Changed"/> notifications raised within the current async flow with <paramref name="origin"/>.</summary>
+    public static IDisposable BeginOriginScope(object origin)
+    {
+        ArgumentNullException.ThrowIfNull(origin);
+
+        var previous = CurrentOrigin.Value;
+
+        if (ReferenceEquals(previous, origin))
+            return NoopScope.Instance;
+
+        CurrentOrigin.Value = origin;
+        return new OriginScope(previous);
+    }
+
+    /// <summary>Notifies subscribers that persisted items in <paramref name="kind"/> changed on disk.</summary>
+    public void NotifyChanged(DataChangeKind kind)
+    {
+        if (kind != DataChangeKind.None)
+            Changed?.Invoke(this, new DataChangedEventArgs(kind, CurrentOrigin.Value));
     }
 
     public string Root { get; }
@@ -149,6 +218,8 @@ public sealed class DataFolder : IDisposable
         {
             _ = _settingsWrite.Release();
         }
+
+        NotifyChanged(DataChangeKind.Settings);
     }
 
     internal void InvalidateCaches()
@@ -169,6 +240,7 @@ public sealed class DataFolder : IDisposable
         Worlds.ClearCache();
         Scenarios.ClearCache();
         Chats.ClearCache();
+        NotifyChanged(DataChangeKind.All);
     }
 
     public void Dispose()

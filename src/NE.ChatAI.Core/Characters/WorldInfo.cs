@@ -28,16 +28,17 @@ public static class WorldInfo
 
     /// <summary>What a world puts into the prompt without chat history: its overview after the story, then each constant article that is on.</summary>
     public static IReadOnlyList<WorldArticle> ArticlesOf(World? world)
-        => ArticlesOf(world, [], null);
+        => ArticlesOf(world, [], null, null, null);
 
     /// <summary>Resolves the world's overview, constant articles, and articles triggered across the recent <see cref="World.ScanDepth"/> messages or cascading waves.</summary>
-    public static IReadOnlyList<WorldArticle> ArticlesOf(World? world, IReadOnlyList<PromptMessage> history, string? continuation = null)
+    public static IReadOnlyList<WorldArticle> ArticlesOf(World? world, IReadOnlyList<PromptMessage> history, string? continuation = null, string? characterName = null, string? userName = null)
     {
         ArgumentNullException.ThrowIfNull(history);
 
         if (world is null)
             return [];
 
+        IReadOnlyDictionary<string, string>? names = BuildNames(characterName, userName);
         var count = world.Articles.Count;
         var active = new bool[count];
         List<TriggeredCandidate>? candidates = null;
@@ -58,11 +59,11 @@ public static class WorldInfo
             }
 
             candidates ??= [];
-            candidates.Add(new TriggeredCandidate(i, article.Text, triggers.Positive, triggers.Negative));
+            candidates.Add(new TriggeredCandidate(i, ExpandText(article.Text, names), triggers.Positive, triggers.Negative));
         }
 
         if (candidates is not null)
-            ActivateTriggered(candidates, active, ScanWindow(history, continuation, world.ScanDepth));
+            ActivateTriggered(candidates, active, ScanWindow(history, continuation, world.ScanDepth, names));
 
         List<WorldArticle> articles = [with(count + 1)];
 
@@ -77,6 +78,15 @@ public static class WorldInfo
 
         return articles;
     }
+
+    private static Dictionary<string, string>? BuildNames(string? characterName, string? userName)
+        => characterName is null && userName is null
+            ? null
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["char"] = characterName ?? string.Empty,
+                ["user"] = userName ?? string.Empty
+            };
 
     private static ParsedTriggers ParseTriggers(IReadOnlyList<string> rawTriggers)
     {
@@ -134,7 +144,10 @@ public static class WorldInfo
         return false;
     }
 
-    private static string[] ScanWindow(IReadOnlyList<PromptMessage> history, string? continuation, int scanDepth)
+    private static string ExpandText(string text, IReadOnlyDictionary<string, string>? names)
+        => names is not null && text.Contains("{{", StringComparison.Ordinal) ? Macros.Render(text, names) : text;
+
+    private static string[] ScanWindow(IReadOnlyList<PromptMessage> history, string? continuation, int scanDepth, IReadOnlyDictionary<string, string>? names)
     {
         var depth = Math.Max(0, scanDepth);
         var start = Math.Max(0, history.Count - depth);
@@ -148,12 +161,23 @@ public static class WorldInfo
         var index = 0;
 
         for (var i = start; i < history.Count; i++)
-            texts[index++] = history[i].Text;
+            texts[index++] = ExpandMessage(history[i], names);
 
         if (hasContinuation)
             texts[index] = continuation!;
 
         return texts;
+    }
+
+    private static string ExpandMessage(PromptMessage message, IReadOnlyDictionary<string, string>? names)
+        => message.ExpandMacros ? ExpandText(message.Text, names) : message.Text;
+
+    /// <summary>Returns <paramref name="message"/>'s text as scanned by trigger matchers, expanding <c>{{char}}</c> and <c>{{user}}</c> when <see cref="PromptMessage.ExpandMacros"/> is set.</summary>
+    public static string ExpandMessageText(PromptMessage message, string? characterName, string? userName)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+
+        return ExpandMessage(message, BuildNames(characterName, userName));
     }
 
     private static void ActivateTriggered(List<TriggeredCandidate> candidates, bool[] active, string[] initialTexts)

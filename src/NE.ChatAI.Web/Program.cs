@@ -13,6 +13,7 @@ WebStartupBuilder.Configure<ChatAIWebStartup, ChatAIStartup>(builder.Services);
 WebApplication app = builder.Build();
 
 // Must precede the framework's catch-all route so static assets are not served as HTML pages.
+app.UseStandardUIResponseCompression();
 app.UseStaticFiles();
 app.UseRouting();
 
@@ -33,12 +34,15 @@ app.Use(async (http, next) =>
     await next().ConfigureAwait(false);
 });
 
-app.MapGet(PinCookieBridge.EndpointPath, (HttpContext http, string? ticket, PinCookieBridge bridge) =>
+app.MapGet(PinCookieBridge.EndpointPath, async (HttpContext http, string? ticket, PinCookieBridge bridge, IUISessions sessions) =>
 {
-    if (bridge.TryConsume(ticket) is not (var secret, var returnUrl))
+    if (bridge.TryConsume(ticket) is not (var secret, var returnUrl, var revokeUserKey))
         return Results.LocalRedirect(AppRoutes.Pin);
 
     AppendSessionCookie(http, CookieNameOf(http), secret);
+
+    if (!string.IsNullOrWhiteSpace(revokeUserKey))
+        _ = await sessions.EndUserSessionsAsync(revokeUserKey, http.RequestAborted).ConfigureAwait(false);
 
     return Results.LocalRedirect(returnUrl);
 });

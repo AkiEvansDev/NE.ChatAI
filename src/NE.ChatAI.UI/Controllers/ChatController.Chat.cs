@@ -2,10 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
-using NE.ChatAI.Backends.KoboldCpp;
+using NE.ChatAI.Backends;
 using NE.ChatAI.Characters;
 using NE.ChatAI.Chats;
 using NE.ChatAI.Connections;
@@ -166,13 +167,16 @@ internal sealed partial class ChatController
 
         ActiveProfile profile = await Profiles.LoadActiveAsync(Data, cancellationToken).ConfigureAwait(false)
             ?? new ActiveProfile("default", new ConnectionProfile(), ModelFormat.Gemma4, new SystemPromptPreset(), new PromptPreset(), new SamplerPreset());
-        var contextLength = profile.Connection.ContextLength.Value;
+        ModelClients clients = Context.Services.GetRequiredService<ModelClients>();
+        var contextLength = profile.Connection.ContextLength.Auto
+            ? clients.FindCachedModel(profile.Connection)?.ContextLength ?? profile.Connection.ContextLength.Value
+            : profile.Connection.ContextLength.Value;
         var totalHistory = ChatRecords.ProjectHistory(chat.Messages, chat.Records).Count;
-        BuiltPrompt approximate = await BuildPromptAsync(profile, chat, chat.Messages, continued: null, contextLength, kobold: null, model: null, cancellationToken).ConfigureAwait(false);
+        BuiltPrompt approximate = await BuildPromptAsync(profile, chat, chat.Messages, continued: null, contextLength, backend: null, model: null, cancellationToken).ConfigureAwait(false);
 
         await Context.Runtime.InvokeAsync(() => ShowBuiltPrompt(approximate, contextLength, totalHistory), cancellationToken).ConfigureAwait(false);
 
-        if (profile.Connection.Address is not null)
+        if (profile.Connection.Address is not null && (profile.Capabilities.SupportsServerTokenizer || profile.Connection.ContextLength.Auto))
             Context.Runtime.Start(lifetime => RefreshExactPromptAsync(profile, chat, totalHistory, lifetime));
 
         return UICommandResult.Ok();
@@ -188,38 +192,43 @@ internal sealed partial class ChatController
             ("sent", built.MessagesSent),
             ("total", totalHistory)
         );
-        PromptText = built.Text;
+        PromptText = PromptTurns.FormatTranscript(built);
     }
 
     private async Task RefreshExactPromptAsync(ActiveProfile profile, Chat chat, int totalHistory, CancellationToken cancellationToken)
     {
-        if (profile.Connection.Address is not Uri address)
+        if (profile.Connection.Address is null)
             return;
 
-        KoboldCppClients clients = Context.Services.GetRequiredService<KoboldCppClients>();
-        using IDisposable serverSlot = await clients.AcquireSlotAsync(address, cancellationToken).ConfigureAwait(false);
+        ModelClients clients = Context.Services.GetRequiredService<ModelClients>();
+        using IDisposable serverSlot = await clients.AcquireSlotAsync(profile.Connection, cancellationToken).ConfigureAwait(false);
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
-        KoboldCppClient kobold = clients.For(address);
+        IChatBackend backend;
         string? model;
         int contextLength;
 
         try
         {
-            model = await KoboldCppClients.TryGetModelNameAsync(kobold, timeout.Token).ConfigureAwait(false);
+            backend = await clients.ForAsync(profile.Connection, timeout.Token).ConfigureAwait(false);
+            model = await clients.ResolveModelNameAsync(profile.Connection, backend, timeout.Token).ConfigureAwait(false);
 
             if (model is null)
                 return;
 
-            ResolvedContext resolved = await ContextLengths.ResolveAsync(profile.Connection, kobold, timeout.Token).ConfigureAwait(false);
+            ResolvedContext resolved = await clients.ResolveContextAsync(profile.Connection, backend, timeout.Token).ConfigureAwait(false);
             contextLength = resolved.Length;
+        }
+        catch (HttpRequestException)
+        {
+            return;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return;
         }
 
-        BuiltPrompt built = await BuildPromptAsync(profile, chat, chat.Messages, continued: null, contextLength, kobold, model, cancellationToken).ConfigureAwait(false);
+        BuiltPrompt built = await BuildPromptAsync(profile, chat, chat.Messages, continued: null, contextLength, backend, model, cancellationToken).ConfigureAwait(false);
 
         await Context.Runtime.InvokeAsync(() =>
         {
@@ -274,15 +283,21 @@ internal sealed partial class ChatController
             ActivePersonaId = _personaId;
             ActiveWorldId = ResolveActiveWorldId();
             ShowCards();
-            Messages.Reread();
+            RefreshMessageAuthors();
             ShowPersonas();
+
+            if (chatId is not null && _chat.Messages.Count > 0)
+            {
+                ChatMessage last = _chat.Messages[^1];
+                ShowLastWords(chatId, last.Current.Text, lastIsGreeting: last.Greeting);
+            }
         }, cancellationToken).ConfigureAwait(false);
 
         if (busy)
             return Notify("chatai.chat.busy", UIColorStyle.Info);
 
         if (changed is not null && chatId is not null)
-            await Chats.WriteAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
+            await WriteChatAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
 
         return UICommandResult.Ok();
     }
@@ -310,7 +325,7 @@ internal sealed partial class ChatController
         }, cancellationToken).ConfigureAwait(false);
 
         if (changed is not null && chatId is not null)
-            await Chats.WriteAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
+            await WriteChatAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
     }
 
     [UICommand]
@@ -341,7 +356,7 @@ internal sealed partial class ChatController
         }, cancellationToken).ConfigureAwait(false);
 
         if (changed is not null)
-            await Chats.WriteAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
+            await WriteChatAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
     }
 
     [UICommand]
@@ -372,7 +387,7 @@ internal sealed partial class ChatController
         }, cancellationToken).ConfigureAwait(false);
 
         if (changed is not null)
-            await Chats.WriteAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
+            await WriteChatAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
     }
 
     [UICommand]

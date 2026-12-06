@@ -46,7 +46,7 @@ internal sealed partial class WorldsController : ShellController
     private async Task ResolveLastChatActorsAsync(CancellationToken cancellationToken)
     {
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
-        Chat? chat = settings.LastChat is string lastId ? await Data.Chats.ReadAsync(lastId, cancellationToken).ConfigureAwait(false) : null;
+        Chat? chat = settings.LastChat is string lastId && Slug.IsValidId(lastId) ? await Data.Chats.ReadAsync(lastId, cancellationToken).ConfigureAwait(false) : null;
 
         if (chat is null)
         {
@@ -57,10 +57,11 @@ internal sealed partial class WorldsController : ShellController
         }
 
         OpenCharacterId = chat.Character;
-        Character? character = chat.Character is string charId ? await Data.Characters.ReadAsync(charId, cancellationToken).ConfigureAwait(false) : null;
+        Character? character = chat.Character is string charId && Slug.IsValidId(charId) ? await Data.Characters.ReadAsync(charId, cancellationToken).ConfigureAwait(false) : null;
         ActivePersonaId = ChatLibrary.ResolvePersonaId(Data, chat, character, settings.Persona);
         Persona? persona = ActivePersonaId is string personaId ? await Data.Personas.ReadAsync(personaId, cancellationToken).ConfigureAwait(false) : null;
-        ActiveWorldId = character?.World ?? persona?.World;
+        var candidateWorld = character?.World ?? persona?.World;
+        ActiveWorldId = candidateWorld is not null && Slug.IsValidId(candidateWorld) && Data.Worlds.Exists(candidateWorld) ? candidateWorld : null;
     }
 
     protected override async Task OnLanguageChangedAsync(string language, CancellationToken cancellationToken)
@@ -76,6 +77,15 @@ internal sealed partial class WorldsController : ShellController
     {
         await ResolveLastChatActorsAsync(cancellationToken).ConfigureAwait(false);
         RebuildGraph();
+    }
+
+    protected override async Task OnExternalDataChangedAsync(DataChangeKind kind, CancellationToken cancellationToken)
+    {
+        if ((kind & (DataChangeKind.Settings | DataChangeKind.Cards | DataChangeKind.Chats)) != 0)
+        {
+            await ResolveLastChatActorsAsync(cancellationToken).ConfigureAwait(false);
+            await Context.Runtime.InvokeAsync(RebuildGraph, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private void RebuildGraph()

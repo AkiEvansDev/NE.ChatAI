@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -112,19 +113,33 @@ internal sealed partial class ChatController
 
             var asNew = _editingNew;
             Chat previous = _chat;
+            var at = asNew ? IndexOf(messageId) : -1;
+            var greetingVariant = asNew && at == 0 && ChatEditing.IsRootGreeting(previous.Messages[0]);
+            IReadOnlyList<ChatDraftSegment> greetingSegments = greetingVariant ? ChatComposer.Parse(text, previous.Messages[0].Role) : [];
+
+            if (greetingVariant && greetingSegments.Count == 0)
+            {
+                empty = true;
+                return;
+            }
 
             _editingId = null;
             _editingNew = false;
             item.ShowEditor(null);
 
             chatId = OpenChatId;
-            _chat = asNew ? ChatEditing.AddVariant(previous, messageId, new MessageVariant { Text = text }, null) : ChatEditing.Edit(previous, messageId, text);
+            _chat = greetingVariant
+                ? ChatEditing.AddGreetingVariant(previous, greetingSegments, DateTimeOffset.UtcNow)
+                : asNew
+                    ? ChatEditing.AddVariant(previous, messageId, new MessageVariant { Text = text }, null)
+                    : ChatEditing.Edit(previous, messageId, text);
             changed = ReferenceEquals(_chat, previous) ? null : _chat;
 
-            if (asNew)
-                Messages.Reread();
+            if (asNew && changed is not null && at >= 0)
+                SyncTailAfter(messageId, previous.Messages, at + 1);
 
             RefreshVisuals();
+            RefreshRealizedMessages();
             RefreshRealizedRecords();
             RefreshLoadedStatistics();
             ShowMessage(messageId);
@@ -135,9 +150,59 @@ internal sealed partial class ChatController
             return Notify("chatai.chat.edit.empty", UIColorStyle.Warning);
 
         if (changed is not null && chatId is not null)
-            await Chats.WriteAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
+            await WriteChatAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
 
         return UICommandResult.Ok();
+    }
+
+    private int IndexOf(string messageId)
+        => _chat is null ? -1 : ChatEditing.IndexOf(_chat.Messages, messageId);
+
+    private void SyncTailAfter(string messageId, IReadOnlyList<ChatMessage> previousMessages, int dropFromIndex, bool cutAtLive = false)
+    {
+        if (Messages.Held(messageId) is null)
+        {
+            Messages.Reread(endsAtLive: cutAtLive);
+            return;
+        }
+
+        for (var i = dropFromIndex; i < previousMessages.Count; i++)
+        {
+            var id = previousMessages[i].Id;
+            _ = Messages.Drop(id);
+
+            if (_editingId == id)
+            {
+                _editingId = null;
+                _editingNew = false;
+            }
+        }
+
+        if (cutAtLive)
+        {
+            Messages.CutAtLive();
+            return;
+        }
+
+        if (_chat is null)
+            return;
+
+        var at = IndexOf(messageId);
+
+        if (at < 0 || at >= _chat.Messages.Count - 1)
+            return;
+
+        var added = _chat.Messages.Count - (at + 1);
+
+        if (!Messages.HasMoreAfter && Messages.Items.Count + added <= WindowSize)
+        {
+            for (var i = at + 1; i < _chat.Messages.Count; i++)
+                Messages.Add(ItemOf(_chat.Messages[i]));
+        }
+        else
+        {
+            Messages.Reread();
+        }
     }
 
     private void ShowMessage(string messageId)
@@ -146,7 +211,10 @@ internal sealed partial class ChatController
             Show(item, message);
 
         if (OpenChatId is string chatId && _chat is not null)
-            ShowLastWords(chatId, _chat.Messages.Count == 0 ? string.Empty : _chat.Messages[^1].Current.Text);
+        {
+            ChatMessage? last = _chat.Messages.Count == 0 ? null : _chat.Messages[^1];
+            ShowLastWords(chatId, last?.Current.Text ?? string.Empty, lastIsGreeting: last?.Greeting == true);
+        }
     }
 
     [UICommand]
@@ -228,8 +296,6 @@ internal sealed partial class ChatController
             return refusal!;
 
         ReplyJob? job = null;
-        string? savedChatId = null;
-        Chat? savedChat = null;
         var busy = false;
 
         await Context.Runtime.InvokeAsync(() =>
@@ -262,33 +328,24 @@ internal sealed partial class ChatController
                 IReadOnlyList<ChatVisual> keptVisuals = ChatVisuals.DropFrom(_chat.Messages, _chat.Visuals, at);
 
                 if (!ReferenceEquals(keptRecords, _chat.Records) || !ReferenceEquals(keptVisuals, _chat.Visuals))
-                {
-                    _chat = savedChat = _chat with { Records = keptRecords, Visuals = keptVisuals };
-                    savedChatId = chatId;
-                }
+                    _chat = _chat with { Records = keptRecords, Visuals = keptVisuals };
             }
 
             job = BeginReply(profile, chatId, preTurnChat, kind, item, [.. _chat.Messages.Take(at)], kind == ReplyKind.Continuation ? message.Current.Text : null);
             RefreshVisuals();
 
             if (at < _chat.Messages.Count - 1)
-                Messages.Reread(endsAtLive: true);
+                SyncTailAfter(messageId, _chat.Messages, at + 1, cutAtLive: true);
         }, cancellationToken).ConfigureAwait(false);
 
         if (busy)
             return Notify("chatai.chat.busy", UIColorStyle.Info);
-
-        if (savedChat is not null && savedChatId is not null)
-            await Chats.WriteAsync(savedChatId, savedChat, cancellationToken).ConfigureAwait(false);
 
         if (job is not null)
             Context.Runtime.Start(lifetime => GenerateAsync(job, lifetime));
 
         return UICommandResult.Ok();
     }
-
-    private int IndexOf(string messageId)
-        => _chat is null ? -1 : ChatEditing.IndexOf(_chat.Messages, messageId);
 
     private async Task<UICommandResult> BranchAsync(string messageId, CancellationToken cancellationToken)
     {
@@ -348,7 +405,12 @@ internal sealed partial class ChatController
         {
             busy = _generating;
 
-            if (busy || _chat is null || _chat.Messages.FirstOrDefault(message => message.Id == messageId) is not ChatMessage message)
+            if (busy || _chat is null)
+                return;
+
+            var targetId = EffectiveGreetingSwipeHostId() == messageId ? _chat.Messages[0].Id : messageId;
+
+            if (_chat.Messages.FirstOrDefault(message => message.Id == targetId) is not ChatMessage message)
                 return;
 
             var index = message.Chosen + step;
@@ -356,18 +418,21 @@ internal sealed partial class ChatController
             if (index < 0 || index >= message.Variants.Count)
                 return;
 
-            var followed = _chat.Messages[^1].Id != messageId || message.Variants[index].Tail is not null;
+            Chat previous = _chat;
+            var at = IndexOf(targetId);
+            var followed = _chat.Messages[^1].Id != targetId || message.Variants[index].Tail is not null;
 
             chatId = OpenChatId;
-            _chat = changed = ChatEditing.Choose(_chat, messageId, index);
+            _chat = changed = ChatEditing.Choose(_chat, targetId, index);
 
-            if (followed)
-                Messages.Reread();
+            if (followed && at >= 0)
+                SyncTailAfter(targetId, previous.Messages, at + 1);
 
             RefreshVisuals();
+            RefreshRealizedMessages();
             RefreshRealizedRecords();
             RefreshLoadedStatistics();
-            ShowMessage(messageId);
+            ShowMessage(targetId);
             ShowLastActions();
         }, cancellationToken).ConfigureAwait(false);
 
@@ -375,7 +440,7 @@ internal sealed partial class ChatController
             return Notify("chatai.chat.busy", UIColorStyle.Info);
 
         if (changed is not null && chatId is not null)
-            await Chats.WriteAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
+            await WriteChatAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
 
         return UICommandResult.Ok();
     }
@@ -421,15 +486,19 @@ internal sealed partial class ChatController
                 }
             }
 
-            if (_chat.Messages.Count > 0 && (Messages.Items.Count == 0 || (!fromHere && at == 0)))
+            if (_chat.Messages.Count > 0 && (Messages.Items.Count == 0 || (!fromHere && at == 0) || (Messages.HasMoreBefore && Messages.Items.Count < WindowSize / 2)))
                 Messages.Reread();
 
+            RefreshRealizedMessages();
             ShowMessage(messageId);
             ShowLastActions();
         }, cancellationToken).ConfigureAwait(false);
 
         if (changed is not null && chatId is not null)
-            await Chats.WriteAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
+        {
+            await WriteChatAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
+            GalleryPictures.SweepUnreferencedChatMedia(Data, chatId, changed.Visuals);
+        }
 
         return UICommandResult.Ok([new CloseDialogEffect(dialogKey)]);
     }

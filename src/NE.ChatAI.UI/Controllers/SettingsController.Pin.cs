@@ -42,7 +42,9 @@ internal sealed partial class SettingsController
 
         AppSettings current = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
         var previousSessionId = UserSessionResolver.OwnerSessionId(current.PinHash);
+        var previousUserKey = UserSessionResolver.PinUserKey(current.PinHash);
         var nextPinHash = PinSecurity.Hash(trimmed);
+        var nextUserKey = UserSessionResolver.PinUserKey(nextPinHash);
 
         await Data.WriteSettingsAsync(current with { PinHash = nextPinHash }, cancellationToken).ConfigureAwait(false);
         Context.Services.GetRequiredService<PinAttemptThrottle>().Reset();
@@ -56,11 +58,12 @@ internal sealed partial class SettingsController
         {
             await sessions.EndSessionAsync(previousSessionId, Context.Handle, cancellationToken).ConfigureAwait(false);
             var nextSecret = UserSessionResolver.OwnerSecret(nextPinHash);
-            return UICommandResult.Ok([new NavigateEffect(bridge.UnlockAddress(nextSecret, AppRoutes.Settings))]);
+            return UICommandResult.Ok([new NavigateEffect(bridge.UnlockAddress(nextSecret, $"{AppRoutes.Settings}?{AppRoutes.TabParameter}={GeneralTab}", previousUserKey))]);
         }
 
-        await Context.SignInAsync(UserSessionResolver.PinUserKey(nextPinHash), cancellationToken: cancellationToken).ConfigureAwait(false);
+        await Context.SignInAsync(nextUserKey, cancellationToken: cancellationToken).ConfigureAwait(false);
         await sessions.EndSessionAsync(previousSessionId, Context.Handle, cancellationToken).ConfigureAwait(false);
+        _ = await sessions.EndUserSessionsAsync(previousUserKey, cancellationToken).ConfigureAwait(false);
 
         return Notify("chatai.settings.pin.saved", UIColorStyle.Success);
     }
@@ -78,6 +81,7 @@ internal sealed partial class SettingsController
         }
 
         var previousSessionId = UserSessionResolver.OwnerSessionId(current.PinHash);
+        var previousUserKey = UserSessionResolver.PinUserKey(current.PinHash);
         await Data.WriteSettingsAsync(current with { PinHash = null }, cancellationToken).ConfigureAwait(false);
         Context.Services.GetRequiredService<PinAttemptThrottle>().Reset();
         NewPin = string.Empty;
@@ -90,11 +94,12 @@ internal sealed partial class SettingsController
         {
             await sessions.EndSessionAsync(previousSessionId, Context.Handle, cancellationToken).ConfigureAwait(false);
             var defaultSecret = UserSessionResolver.OwnerSecret(null);
-            return UICommandResult.Ok([new NavigateEffect(bridge.UnlockAddress(defaultSecret, AppRoutes.Settings))]);
+            return UICommandResult.Ok([new NavigateEffect(bridge.UnlockAddress(defaultSecret, $"{AppRoutes.Settings}?{AppRoutes.TabParameter}={GeneralTab}", previousUserKey))]);
         }
 
         await Context.SignInAsync(UserSessionResolver.DefaultUserKey, cancellationToken: cancellationToken).ConfigureAwait(false);
         await sessions.EndSessionAsync(previousSessionId, Context.Handle, cancellationToken).ConfigureAwait(false);
+        _ = await sessions.EndUserSessionsAsync(previousUserKey, cancellationToken).ConfigureAwait(false);
 
         return Notify("chatai.settings.pin.removed", UIColorStyle.Success);
     }

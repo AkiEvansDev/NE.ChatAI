@@ -169,7 +169,7 @@ internal static class CardEditor
                 TokensCaption(static x => x.CardTokens),
                 UIIconButtons.Duplicate()
                     .SetSize(UISize.Small)
-                    .OnClick(nameof(ShellController.DuplicateEditingCardAsync)),
+                    .OnClickShowingLoading(nameof(ShellController.DuplicateEditingCardAsync)),
                 UIIconButtons.Delete()
                     .SetSize(UISize.Small)
                     .OnClick(nameof(ShellController.AskDeleteEditingCard))

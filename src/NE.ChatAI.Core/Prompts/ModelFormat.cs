@@ -166,7 +166,7 @@ public sealed record ModelFormat : NamedDocument
             _ = opening.Append(Thought.Prefix);
 
         // Omit speaker prefix while the prompt is open inside a thought block, or the name becomes part of the thought.
-        if (NamesBehavior == NamesBehavior.Always && !string.IsNullOrEmpty(name) && (!Thought.IsDefined || !Thought.Enabled))
+        if (OpensWithSpeaker(name))
             _ = opening.Append(name).Append(':');
 
         return opening.ToString();
@@ -180,6 +180,10 @@ public sealed record ModelFormat : NamedDocument
         return Wrap && marker.Length > 0 ? opening.Append('\n') : opening;
     }
 
+    /// <summary>Whether <see cref="Opening"/> ends with <c>&lt;name&gt;:</c> so a leading space in the reply separates the label rather than indenting prose.</summary>
+    public bool OpensWithSpeaker(string? name, bool includeNames = false)
+        => (includeNames || NamesBehavior == NamesBehavior.Always) && !string.IsNullOrEmpty(name) && (!Thought.IsDefined || !Thought.Enabled);
+
     /// <summary>Formats the opening of a reply continuation starting from <paramref name="words"/>.</summary>
     public string Continuing(string? name, string words)
     {
@@ -191,7 +195,7 @@ public sealed record ModelFormat : NamedDocument
             _ = opening.Append(Thought.Prefix).Append(Thought.Suffix);
 
         if (NamesBehavior == NamesBehavior.Always && !string.IsNullOrEmpty(name))
-            _ = opening.Append(name).Append(words.Length > 0 ? ": " : ":");
+            _ = opening.Append(name).Append(words.Length > 0 && words[0] != ' ' ? ": " : ":");
 
         return opening.Append(words).ToString();
     }

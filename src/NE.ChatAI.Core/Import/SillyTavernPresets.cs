@@ -240,7 +240,18 @@ public static class SillyTavernImport
     }
 
     private static int[]? Integers(JsonElement element, string name)
-        => element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Array
-            ? [.. value.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.Number).Select(static item => item.GetInt32())]
-            : null;
+    {
+        if (!element.TryGetProperty(name, out JsonElement value) || value.ValueKind != JsonValueKind.Array)
+            return null;
+
+        List<int> items = [];
+
+        foreach (JsonElement item in value.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var parsed))
+                items.Add(parsed);
+        }
+
+        return [.. items];
+    }
 }

@@ -25,79 +25,33 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
     protected override UIColumnWidth? HeadColumnWidth => null;
 
     protected override IVisualComponent[] HeaderActions
-        => [UIButtons.Icon(AppIcons.Outline(AppIcons.Generation), "chatai.scenarios.panel").SetOpensDrawer(UISide.Left)];
+        =>
+        [
+            CreateScenarioSelect(),
+            UIButtons.Icon(AppIcons.Outline(AppIcons.Generation), "chatai.scenarios.panel")
+                .InteractOn(EventNames.Click, new OpenDialogEffect(ScenarioController.TriggerDialogKey))
+                .BindVisibility<ScenarioController>(static x => x.TriggerVisibility)
+        ];
 
     protected override UIResponsive<UIThickness> ContentPadding
         => UIResponsive<UIThickness>.Create(UIThickness.All(12, 4, 12, 12), md: UIThickness.All(24, 8, 24, 16));
 
-    protected override IVisualComponent? CreatePageLeftSide()
-        => UIPage.Drawer(
-            ScenarioController.PanelId,
-            UISide.Left,
-            "chatai.scenarios.panel",
-            CreatePanel()
-        );
-
-    private static StackPanelComponent CreatePanel()
-    {
-        SelectComponent triggerSelect = new SelectComponent()
-            .SetTitle("chatai.scenarios.trigger")
-            .SetOptions(TriggerKinds)
-            .BindValue<ScenarioController>(static x => x.TriggerKind)
-            .OnChange(nameof(ScenarioController.SaveMetaAsync));
-
-        SwitchComponent gateSwitch = new SwitchComponent()
-            .SetTitle("chatai.scenarios.gate")
-            .BindValue<ScenarioController>(static x => x.GateEnabled)
-            .OnChange(nameof(ScenarioController.SaveMetaAsync));
-
-        return UILayout.Stack(16,
-            new SelectComponent()
-                .SetTitle("chatai.scenarios.scenario")
-                .SetGroupTemplate(new DefaultGroupTemplate())
-                .BindOptions<ScenarioController>(static x => x.ScenarioOptions)
-                .BindValue<ScenarioController>(static x => x.ScenarioId)
-                .OnChange(nameof(ScenarioController.SelectScenarioAsync))
-                .AddTrailingAction(UIIconButtons.New().OnClick(nameof(ScenarioController.CreateScenarioAsync), UIAction.Arg("copy", false)))
-                .AddTrailingAction(UIIconButtons.More()
-                    .BindItems<ScenarioController>(static x => x.ScenarioActions)
-                    .OnItemClick(nameof(ScenarioController.ScenarioMenuActionAsync), UIAction.ArgCurrentItemKey("action"))
-                    .BindVisibility<ScenarioController>(static x => x.EditorVisibility)
-                ),
-            UILayout.Stack(16,
-                    new SwitchComponent()
-                        .SetTitle("chatai.scenarios.enabled")
-                        .BindValue<ScenarioController>(static x => x.ScenarioEnabled)
-                        .OnChange(nameof(ScenarioController.SaveMetaAsync)),
-                    new SwitchComponent()
-                        .SetTitle("chatai.scenarios.pinned")
-                        .BindValue<ScenarioController>(static x => x.ScenarioPinned)
-                        .OnChange(nameof(ScenarioController.SaveMetaAsync)),
-                    triggerSelect,
-                    UILayout.Stack(12,
-                            gateSwitch,
-                            UILayout.Stack(12,
-                                    Number("chatai.scenarios.gate.chance", static x => x.GateChance, 1, ScenarioGate.DefaultChance, 5),
-                                    Number("chatai.scenarios.gate.cooldown", static x => x.GateCooldown, 0, ScenarioGate.MaxTurns, 1),
-                                    Number("chatai.scenarios.gate.min-turns", static x => x.GateMinTurns, 0, ScenarioGate.MaxTurns, 1)
-                                )
-                                .ShownWhen(gateSwitch)
-                        )
-                        .HiddenWhen(triggerSelect, nameof(ScenarioTriggerKind.Manual))
-                )
-                .BindVisibility<ScenarioController>(static x => x.TriggerVisibility)
-        );
-    }
-
-    private static NumberInputComponent Number(string title, Expression<Func<ScenarioController, object?>> value, decimal min, decimal max, decimal step)
-        => new NumberInputComponent()
-            .SetTitle(title)
-            .SetShowStepper(true)
-            .SetMin(min)
-            .SetMax(max)
-            .SetStep(step)
-            .BindValue(value)
-            .OnChange(nameof(ScenarioController.SaveMetaAsync));
+    private static SelectComponent CreateScenarioSelect()
+        => new SelectComponent(ScenarioController.SelectId)
+            .SetAccessibleName("chatai.scenarios.scenario")
+            .SetPlaceholder("chatai.scenarios.scenario")
+            .SetGroupTemplate(new DefaultGroupTemplate())
+            .SetWidth(UIResponsive<UILayoutLength>.Create(UILayoutLength.Absolute(220), md: UILayoutLength.Absolute(280), xl: UILayoutLength.Absolute(320)))
+            .SetVerticalAlignment(UIAlignment.Center)
+            .BindOptions<ScenarioController>(static x => x.ScenarioOptions)
+            .BindValue<ScenarioController>(static x => x.ScenarioId)
+            .OnChange(nameof(ScenarioController.SelectScenarioAsync))
+            .AddTrailingAction(UIIconButtons.New().OnClick(nameof(ScenarioController.CreateScenarioAsync), UIAction.Arg("copy", false)))
+            .AddTrailingAction(UIIconButtons.More()
+                .BindItems<ScenarioController>(static x => x.ScenarioActions)
+                .OnItemClick(nameof(ScenarioController.ScenarioMenuActionAsync), UIAction.ArgCurrentItemKey("action"))
+                .BindVisibility<ScenarioController>(static x => x.EditorVisibility)
+            );
 
     protected override IVisualComponent CreatePage()
         => new ContainerComponent(ScenarioController.PageId)
@@ -107,7 +61,6 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
             .AddChild(new NodesComponent(ScenarioController.CanvasId)
                 .BindCatalog<ScenarioController>(static x => x.Catalog)
                 .BindPinChoices<ScenarioController>(static x => x.PinChoices)
-                .BindSheetName<ScenarioController>(static x => x.SheetTitle)
                 .SetAutoSave(true)
                 .SetShowRunPanel(true)
                 .SetShowRunProgress(true)
@@ -130,6 +83,13 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
     protected override IReadOnlyList<UIDialog> CreatePageDialogs()
         =>
         [
+            UIDialogs.BoundCreate<ScenarioController>(
+                ScenarioController.TriggerDialogKey,
+                static x => x.SheetTitle,
+                CreateTriggerSettings(),
+                icon: AppIcons.Outline(AppIcons.Scenarios),
+                width: UIColumnWidth.Form
+            ),
             UIDialogs.BoundForm<ScenarioController>(
                 ScenarioController.RenameDialogKey,
                 static x => x.RenameDialogTitle,
@@ -143,4 +103,50 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
             ),
             UIDialogs.BoundConfirm<ScenarioController>(ScenarioController.DeleteDialogKey, "chatai.scenarios.delete.title", static x => x.DeleteQuestion, UIStandardAction.Delete.Title, nameof(ScenarioController.DeleteAsync))
         ];
+
+    private static StackPanelComponent CreateTriggerSettings()
+    {
+        SelectComponent triggerSelect = new SelectComponent()
+            .SetTitle("chatai.scenarios.trigger")
+            .SetOptions(TriggerKinds)
+            .BindValue<ScenarioController>(static x => x.TriggerKind)
+            .OnChange(nameof(ScenarioController.SaveMetaAsync));
+
+        SwitchComponent gateSwitch = new SwitchComponent()
+            .SetTitle("chatai.scenarios.gate")
+            .BindValue<ScenarioController>(static x => x.GateEnabled)
+            .OnChange(nameof(ScenarioController.SaveMetaAsync));
+
+        return UILayout.Stack(16,
+            new SwitchComponent()
+                .SetTitle("chatai.scenarios.enabled")
+                .BindValue<ScenarioController>(static x => x.ScenarioEnabled)
+                .OnChange(nameof(ScenarioController.SaveMetaAsync)),
+            new SwitchComponent()
+                .SetTitle("chatai.scenarios.pinned")
+                .BindValue<ScenarioController>(static x => x.ScenarioPinned)
+                .OnChange(nameof(ScenarioController.SaveMetaAsync)),
+            triggerSelect,
+            UILayout.Stack(12,
+                    gateSwitch,
+                    UILayout.Stack(12,
+                            Number("chatai.scenarios.gate.chance", static x => x.GateChance, 1, ScenarioGate.DefaultChance, 5),
+                            Number("chatai.scenarios.gate.cooldown", static x => x.GateCooldown, 0, ScenarioGate.MaxTurns, 1),
+                            Number("chatai.scenarios.gate.min-turns", static x => x.GateMinTurns, 0, ScenarioGate.MaxTurns, 1)
+                        )
+                        .ShownWhen(gateSwitch)
+                )
+                .HiddenWhen(triggerSelect, nameof(ScenarioTriggerKind.Manual))
+        );
+    }
+
+    private static NumberInputComponent Number(string title, Expression<Func<ScenarioController, object?>> value, decimal min, decimal max, decimal step)
+        => new NumberInputComponent()
+            .SetTitle(title)
+            .SetShowStepper(true)
+            .SetMin(min)
+            .SetMax(max)
+            .SetStep(step)
+            .BindValue(value)
+            .OnChange(nameof(ScenarioController.SaveMetaAsync));
 }

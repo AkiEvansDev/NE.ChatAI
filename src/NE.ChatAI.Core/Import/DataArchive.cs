@@ -163,7 +163,7 @@ public static class DataArchive
             await output.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task AddPictureFolderAsync(ZipArchive archive, string directory, string archivePrefix, CancellationToken cancellationToken)
+    private static async Task AddPictureFolderAsync(ZipArchive archive, string directory, string archivePrefix, CancellationToken cancellationToken, HashSet<string>? allowedIds = null)
     {
         if (!Directory.Exists(directory))
             return;
@@ -173,7 +173,7 @@ public static class DataArchive
             var id = Path.GetFileNameWithoutExtension(file);
             var ext = Path.GetExtension(file);
 
-            if (Slug.IsValidId(id) && PictureFiles.IsExtension(ext))
+            if (Slug.IsValidId(id) && PictureFiles.IsExtension(ext) && (allowedIds is null || allowedIds.Contains(id)))
                 await AddFileEntryAsync(archive, $"{archivePrefix}/{id}{ext.ToLowerInvariant()}", file, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -259,7 +259,28 @@ public static class DataArchive
             if (ChatPictures.PathOf(data, id) is string picturePath)
                 await AddFileEntryAsync(archive, $"{ChatsFolder}/{Path.GetFileName(picturePath)}", picturePath, cancellationToken).ConfigureAwait(false);
 
-            await AddPictureFolderAsync(archive, Path.Combine(directory, id, ImagesFolder), $"{ChatsFolder}/{id}/{ImagesFolder}", cancellationToken).ConfigureAwait(false);
+            Chat? chat;
+
+            try
+            {
+                chat = await data.Chats.ReadAsync(id, cancellationToken).ConfigureAwait(false);
+            }
+            catch (DocumentFormatException)
+            {
+                chat = null;
+            }
+
+            if (chat is not null)
+            {
+                HashSet<string> referenced = GalleryPictures.CollectReferencedChatMediaIds(chat.Visuals, id);
+
+                if (referenced.Count > 0)
+                    await AddPictureFolderAsync(archive, Path.Combine(directory, id, ImagesFolder), $"{ChatsFolder}/{id}/{ImagesFolder}", cancellationToken, referenced).ConfigureAwait(false);
+            }
+            else
+            {
+                await AddPictureFolderAsync(archive, Path.Combine(directory, id, ImagesFolder), $"{ChatsFolder}/{id}/{ImagesFolder}", cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
@@ -460,8 +481,12 @@ public static class DataArchive
         {
             await Profiles.MoveSystemPromptsOutAsync(data, cancellationToken).ConfigureAwait(false);
             await Profiles.MoveNotePlacementOutAsync(data, cancellationToken).ConfigureAwait(false);
+            await Profiles.UpgradeBuiltInDocumentsAsync(data, cancellationToken).ConfigureAwait(false);
             await Profiles.UpgradeLegacyScenariosAsync(data, cancellationToken).ConfigureAwait(false);
         }
+
+        if (presets > 0 || characters > 0 || personas > 0 || worlds > 0)
+            await DocumentRenames.SyncAllIdsAsync(data, cancellationToken).ConfigureAwait(false);
 
         return new DataArchiveImportSummary(settingsApplied, presets, characters, personas, worlds, chats);
     }
@@ -745,6 +770,14 @@ public static class DataArchive
 
         for (var i = 0; i < globalImages.Count; i++)
             _ = usedTags.Add(globalImages[i].Id);
+
+        foreach (var charId in data.Characters.ListIds())
+        {
+            IReadOnlyList<GalleryImage> charImages = GalleryPictures.ListCharacter(data, charId);
+
+            for (var j = 0; j < charImages.Count; j++)
+                _ = usedTags.Add(charImages[j].Id);
+        }
 
         SortedDictionary<string, string> merged = [with(StringComparer.Ordinal)];
 

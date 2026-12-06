@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,6 +29,7 @@ internal sealed partial class SettingsController
     [UICommand]
     public async Task UploadGlobalGalleryAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var selectionId = GallerySelectionId;
         GallerySelectionId = null;
 
@@ -46,6 +48,8 @@ internal sealed partial class SettingsController
     [UICommand]
     public async Task ReplaceGlobalGalleryAsync(string imageId, CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (!GlobalGallery.TryGet(imageId, out GalleryItem? item))
             return;
 
@@ -67,6 +71,7 @@ internal sealed partial class SettingsController
 
         if (action == GalleryDeleteAction)
         {
+            using IDisposable originScope = TrackWriteOrigin();
             await GalleryPictures.DeleteGlobalAsync(Data, imageId, cancellationToken).ConfigureAwait(false);
             _ = GlobalGallery.Remove(imageId);
         }

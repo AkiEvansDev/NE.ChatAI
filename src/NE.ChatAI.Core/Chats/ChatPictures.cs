@@ -34,6 +34,7 @@ public static class ChatPictures
         var folder = FolderOf(data);
         _ = Directory.CreateDirectory(folder);
         await PictureFiles.WriteAsync(folder, chatId, picture, contentType, cancellationToken).ConfigureAwait(false);
+        data.NotifyChanged(DataChangeKind.Chats);
 
         return Path.GetFileName(PictureFiles.Find(folder, chatId)!);
     }
@@ -65,6 +66,9 @@ public static class ChatPictures
         ArgumentNullException.ThrowIfNull(data);
 
         if (Slug.IsValidId(chatId))
+        {
             PictureFiles.Delete(FolderOf(data), chatId);
+            data.NotifyChanged(DataChangeKind.Chats);
+        }
     }
 }

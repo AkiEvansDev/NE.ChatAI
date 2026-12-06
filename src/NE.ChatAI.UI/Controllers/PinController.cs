@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -60,26 +61,21 @@ internal sealed partial class PinController(DataFolder data, PinAttemptThrottle 
     [UICommand]
     public async Task<UICommandResult> UnlockAsync(CancellationToken cancellationToken)
     {
-        if (throttle.IsLockedOut(out var lockedSeconds))
-        {
-            ShowError(UIPhrase.Of("chatai.pin.locked", ("seconds", lockedSeconds)));
-            return UICommandResult.Ok([]);
-        }
-
         AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
 
         if (string.IsNullOrWhiteSpace(settings.PinHash))
             return UICommandResult.Ok([new NavigateEffect(_returnUrl)]);
 
-        if (!PinSecurity.Verify(Pin, settings.PinHash))
+        var clientKey = string.Create(CultureInfo.InvariantCulture, $"{Context.Connection.RemoteAddress}");
+        PinVerifyResult verdict = await throttle.VerifyAsync(Pin, settings.PinHash, clientKey, cancellationToken).ConfigureAwait(false);
+
+        if (!verdict.Verified)
         {
             Pin = string.Empty;
-            var lockedNow = throttle.RecordFailure(out var cooldownSeconds);
-            ShowError(lockedNow ? UIPhrase.Of("chatai.pin.locked", ("seconds", cooldownSeconds)) : new UIPhrase("chatai.pin.wrong"));
+            ShowError(verdict.LockedOut ? UIPhrase.Of("chatai.pin.locked", ("seconds", verdict.RemainingSeconds)) : new UIPhrase("chatai.pin.wrong"));
             return UICommandResult.Ok([]);
         }
 
-        throttle.Reset();
         Pin = string.Empty;
         ErrorMessage = null;
         ErrorVisibility = UIVisibility.Collapsed;

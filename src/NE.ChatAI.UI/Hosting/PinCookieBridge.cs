@@ -7,7 +7,7 @@ namespace NE.ChatAI.Hosting;
 /// <summary>Issues short-lived single-use HTTP redirect tickets so unlocked browsers receive the persistent shared session cookie.</summary>
 internal interface IPinCookieBridge
 {
-    string UnlockAddress(string ownerSecret, string returnUrl);
+    string UnlockAddress(string ownerSecret, string returnUrl, string? revokeUserKey = null);
 }
 
 /// <summary>In-memory single-use ticket store consumed by the web host's cookie endpoint.</summary>
@@ -19,9 +19,9 @@ internal sealed class PinCookieBridge(TimeProvider clock) : IPinCookieBridge
 
     private readonly Lock _lock = new();
     private readonly Queue<string> _order = new();
-    private readonly Dictionary<string, (string Secret, string ReturnUrl, DateTimeOffset ExpiresAt)> _tickets = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, (string Secret, string ReturnUrl, string? RevokeUserKey, DateTimeOffset ExpiresAt)> _tickets = [with(StringComparer.Ordinal)];
 
-    public string UnlockAddress(string ownerSecret, string returnUrl)
+    public string UnlockAddress(string ownerSecret, string returnUrl, string? revokeUserKey = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(ownerSecret);
 
@@ -42,7 +42,7 @@ internal sealed class PinCookieBridge(TimeProvider clock) : IPinCookieBridge
             }
 
             _order.Enqueue(ticket);
-            _tickets[ticket] = (ownerSecret, safeReturnUrl, now + TicketLifetime);
+            _tickets[ticket] = (ownerSecret, safeReturnUrl, revokeUserKey, now + TicketLifetime);
         }
 
         return $"{EndpointPath}?ticket={Uri.EscapeDataString(ticket)}";
@@ -50,14 +50,14 @@ internal sealed class PinCookieBridge(TimeProvider clock) : IPinCookieBridge
 
     private void PurgeExpiredNoLock(DateTimeOffset now)
     {
-        while (_order.Count > 0 && _order.Peek() is var head && (!_tickets.TryGetValue(head, out (string Secret, string ReturnUrl, DateTimeOffset ExpiresAt) entry) || entry.ExpiresAt < now))
+        while (_order.Count > 0 && _order.Peek() is var head && (!_tickets.TryGetValue(head, out (string Secret, string ReturnUrl, string? RevokeUserKey, DateTimeOffset ExpiresAt) entry) || entry.ExpiresAt < now))
         {
             _ = _order.Dequeue();
             _ = _tickets.Remove(head);
         }
     }
 
-    public (string Secret, string ReturnUrl)? TryConsume(string? ticket)
+    public (string Secret, string ReturnUrl, string? RevokeUserKey)? TryConsume(string? ticket)
     {
         if (string.IsNullOrWhiteSpace(ticket))
             return null;
@@ -68,8 +68,8 @@ internal sealed class PinCookieBridge(TimeProvider clock) : IPinCookieBridge
         {
             PurgeExpiredNoLock(now);
 
-            return _tickets.Remove(ticket, out (string Secret, string ReturnUrl, DateTimeOffset ExpiresAt) entry) && entry.ExpiresAt >= now
-                ? (entry.Secret, entry.ReturnUrl)
+            return _tickets.Remove(ticket, out (string Secret, string ReturnUrl, string? RevokeUserKey, DateTimeOffset ExpiresAt) entry) && entry.ExpiresAt >= now
+                ? (entry.Secret, entry.ReturnUrl, entry.RevokeUserKey)
                 : null;
         }
     }

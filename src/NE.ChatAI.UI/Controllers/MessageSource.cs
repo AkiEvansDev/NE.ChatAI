@@ -24,6 +24,15 @@ internal sealed class MessageSource : UIItemSourceBase<ChatMessageItem>
         EndsAtLive = false;
     }
 
+    public void CutAtLive()
+        => EndsAtLive = true;
+
+    public void ClearLive()
+    {
+        Live = null;
+        EndsAtLive = false;
+    }
+
     public void Reread(bool endsAtLive = false)
     {
         EndsAtLive = endsAtLive;

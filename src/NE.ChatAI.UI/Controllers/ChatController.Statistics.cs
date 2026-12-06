@@ -434,13 +434,17 @@ internal sealed partial class ChatController
 
         MessageInfoSamplers.Add(UIDetails.Row("replyLength", "chatai.samplers.reply-length", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", samplers.ReplyLength))));
         MessageInfoSamplers.Add(UIDetails.Row("temperature", "chatai.samplers.temperature", NumberPhrase(samplers.Temperature)));
-        MessageInfoSamplers.Add(UIDetails.Row("minP", "chatai.samplers.min-p", NumberPhrase(samplers.MinP)));
+
+        if (samplers.MinP is double minP)
+            MessageInfoSamplers.Add(UIDetails.Row("minP", "chatai.samplers.min-p", NumberPhrase(minP)));
+
         MessageInfoSamplers.Add(UIDetails.Row("topP", "chatai.samplers.top-p", NumberPhrase(samplers.TopP)));
 
         if (samplers.TopK > 0)
             MessageInfoSamplers.Add(UIDetails.Row("topK", "chatai.samplers.top-k", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", samplers.TopK))));
 
-        MessageInfoSamplers.Add(UIDetails.Row("repetitionPenalty", "chatai.samplers.repetition-penalty", NumberPhrase(samplers.RepetitionPenalty)));
+        if (samplers.RepetitionPenalty is double repetitionPenalty)
+            MessageInfoSamplers.Add(UIDetails.Row("repetitionPenalty", "chatai.samplers.repetition-penalty", NumberPhrase(repetitionPenalty)));
 
         if (samplers.RepetitionPenaltyRange is int range)
             MessageInfoSamplers.Add(UIDetails.Row("repetitionRange", "chatai.samplers.repetition-range", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", range))));

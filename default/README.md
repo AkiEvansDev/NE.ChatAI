@@ -39,7 +39,7 @@ Where a template deviates from the official one because the format cannot say it
   `<think>\n\n</think>\n\n`.
 - **GLM-4.5 / 4.6** — the prompt should open with `[gMASK]<sop>`, which no field can put at the very start; earlier replies
   go back without the empty `<think></think>` the template gives them.
-- **Gemma 3, Mistral V3-Tekken, V2 & V3, DeepSeek R1** — no system role: the story string is a user turn of its own rather
+- **Gemma 3, Mistral V3-Tekken, V2 & V3, DeepSeek R1 (distills)** — no system role: the story string is a user turn of its own rather
   than the head of the first one.
 
 ## System prompts (`sysprompts/`)

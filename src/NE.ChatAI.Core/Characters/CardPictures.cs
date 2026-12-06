@@ -87,11 +87,12 @@ public static class CardPictures
     }
 
     /// <summary>Keeps <paramref name="picture"/> as the card's picture of that name.</summary>
-    public static Task WriteAsync<T>(DocumentStore<T> store, string id, string name, ReadOnlyMemory<byte> picture, string? contentType, CancellationToken cancellationToken) where T : NamedDocument
+    public static async Task WriteAsync<T>(DocumentStore<T> store, string id, string name, ReadOnlyMemory<byte> picture, string? contentType, CancellationToken cancellationToken) where T : NamedDocument
     {
         ArgumentNullException.ThrowIfNull(store);
 
-        return PictureFiles.WriteAsync(store.FolderOf(id), name, picture, contentType, cancellationToken);
+        await PictureFiles.WriteAsync(store.FolderOf(id), name, picture, contentType, cancellationToken).ConfigureAwait(false);
+        store.NotifyChanged(id);
     }
 
     /// <summary>Copies the card's avatar, background and gallery images from <paramref name="sourceId"/> to <paramref name="targetId"/>.</summary>
@@ -139,6 +140,8 @@ public static class CardPictures
                 }
             }
         }
+
+        store.NotifyChanged(targetId);
     }
 
     /// <summary>Takes the card's picture of that name away; without an avatar it is drawn with the person's glyph.</summary>
@@ -147,5 +150,6 @@ public static class CardPictures
         ArgumentNullException.ThrowIfNull(store);
 
         PictureFiles.Delete(store.FolderOf(id), name);
+        store.NotifyChanged(id);
     }
 }

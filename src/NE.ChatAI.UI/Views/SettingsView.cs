@@ -34,9 +34,16 @@ internal sealed class SettingsView : ShellView, IUIViewDefinition
                 SettingsController.RenameDialogKey,
                 static x => x.RenameDialogTitle,
                 null,
-                new TextInputComponent()
-                    .SetTitle("chatai.settings.name")
-                    .BindValue<SettingsController>(static x => x.RenameName, mode: UIBindingMode.OnSubmit),
+                UILayout.Stack(12,
+                    new SelectComponent()
+                        .SetTitle("chatai.connection.preset")
+                        .SetOptions(SettingsController.ConnectionPresetOptions)
+                        .BindVisibility<SettingsController>(static x => x.ConnectionPresetVisibility)
+                        .BindValue<SettingsController>(static x => x.NewConnectionPreset, mode: UIBindingMode.OnSubmit),
+                    new TextInputComponent()
+                        .SetTitle("chatai.settings.name")
+                        .BindValue<SettingsController>(static x => x.RenameName, mode: UIBindingMode.OnSubmit)
+                ),
                 UIButtons.Primary("chatai.settings.rename")
                     .BindTitle<SettingsController>(static x => x.RenameDialogAction)
                     .OnClick(nameof(SettingsController.RenameAsync))

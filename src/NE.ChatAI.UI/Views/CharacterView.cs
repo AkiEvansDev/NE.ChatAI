@@ -60,7 +60,7 @@ internal static class CharacterView
                 .BindItems<ShellController>(static x => x.CharacterGreetings)
                 .ConfigureDefaultEmptyTemplate(empty => empty.SetTitle("chatai.character.greetings.none").SetTitleWrap(true))
                 .SetTemplate(CardEditor.Fold<GreetingItem>(nameof(ShellController.RemoveGreetingAsync), "greetingId",
-                        SettingsEditors.MacroInput(null, 12)
+                        SettingsEditors.GreetingInput(12)
                             .SetAppearance(UIInputAppearance.Ghost)
                             .SetPlaceholder("chatai.character.greeting.placeholder")
                             .BindValue<GreetingItem>(static x => x.Text, UIBindingScope.Relative)

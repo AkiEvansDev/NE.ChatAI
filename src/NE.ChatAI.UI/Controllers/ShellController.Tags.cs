@@ -124,6 +124,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task SaveTagsAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_editingCardId is not string cardId || !Slug.IsValidId(cardId))
             return;
 
@@ -157,6 +159,7 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task<UICommandResult> AddTagAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var name = NewTag.Trim();
 
         if (name.Length == 0)
@@ -176,6 +179,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task RenameTagAsync(string tag, CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (!AllTags.TryGet(tag, out TagRow? row))
             return;
 
@@ -207,6 +212,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task SaveTagColorAsync(string tag, CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (!AllTags.TryGet(tag, out TagRow? row))
             return;
 
@@ -240,6 +247,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task<UICommandResult> DeleteTagAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_deletingTag is string tag)
         {
             _deletingTag = null;

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using NE.ChatAI.Characters;
 using NE.ChatAI.Chats;
 using NE.ChatAI.Connections;
 using NE.ChatAI.Hosting;
@@ -60,6 +61,9 @@ internal sealed partial class ChatController
     public const string ScenarioTogglePrefix = "scenario-toggle:";
     public const string ScenarioRunPrefix = "scenario-run:";
     public const string PinnedScenarioPrefix = "scenario-pinned:";
+    public const string SlashSceneKey = "role:scene";
+    public const string SlashUserKey = "role:user";
+    public const string SlashCharacterKey = "role:char";
     private const string StreamRecordPrefix = "__scenario_stream__:";
 
     private List<StoredDocument<Scenario>> _knownScenarios = [];
@@ -68,6 +72,9 @@ internal sealed partial class ChatController
     private string? _draftGenerationId;
     private readonly List<string> _draftContinuations = [];
     private readonly HashSet<string> _hiddenBackupRecordIds = [with(StringComparer.Ordinal)];
+
+    [RecursiveMember]
+    public partial IReadOnlyList<UITextTriggerItem> SlashItems { get; set; } = [];
 
     private void RebuildScenarioMenu()
     {
@@ -208,6 +215,46 @@ internal sealed partial class ChatController
             Url = AppRoutes.Scenarios,
             Enabled = canManage
         });
+
+        RebuildSlashItems();
+    }
+
+    private void RebuildSlashItems()
+    {
+        if (_generating || _chat is null)
+        {
+            if (SlashItems.Count > 0)
+                SlashItems = [];
+
+            return;
+        }
+
+        var scenarioDescription = Context.Translate("chatai.chat.slash.scenario");
+        List<UITextTriggerItem> items =
+        [
+            new UITextTriggerItem(SlashSceneKey, ChatComposer.SceneCommand, Context.Translate("chatai.chat.slash.scene"), AppIcons.Outline(AppIcons.Scene)),
+            new UITextTriggerItem(SlashUserKey, ChatComposer.UserCommand, Context.Translate("chatai.chat.slash.user"), AppIcons.Outline(AppIcons.Persona)),
+            new UITextTriggerItem(SlashCharacterKey, ChatComposer.CharacterCommand, Context.Translate("chatai.chat.slash.char"), AppIcons.Outline(AppIcons.Chats)),
+            new UITextTriggerItem(ImpersonateAction, ImpersonateAction, Context.Translate("chatai.chat.extras.impersonate"), AppIcons.Outline(AppIcons.Impersonate), insertText: string.Empty)
+        ];
+
+        for (var i = 0; i < _knownScenarios.Count; i++)
+        {
+            StoredDocument<Scenario> stored = _knownScenarios[i];
+
+            if (!stored.Document.System && DefaultDocuments.IsBuiltIn(stored.Id))
+                items.Add(new UITextTriggerItem(ScenarioRunPrefix + stored.Id, stored.Document.Name, scenarioDescription, AppIcons.Outline(AppIcons.Scenarios), insertText: string.Empty));
+        }
+
+        for (var i = 0; i < _knownScenarios.Count; i++)
+        {
+            StoredDocument<Scenario> stored = _knownScenarios[i];
+
+            if (!stored.Document.System && !DefaultDocuments.IsBuiltIn(stored.Id))
+                items.Add(new UITextTriggerItem(ScenarioRunPrefix + stored.Id, stored.Document.Name, scenarioDescription, AppIcons.Outline(AppIcons.Scenarios), insertText: string.Empty));
+        }
+
+        SlashItems = items;
     }
 
     private void RefreshScenarioMenuEnabled()
@@ -227,15 +274,19 @@ internal sealed partial class ChatController
 
             item.Enabled = item.Id.StartsWith(ScenarioRunPrefix, StringComparison.Ordinal) ? canRun : canManage;
         }
+
+        RebuildSlashItems();
     }
 
     private void RefreshRealizedRecords()
     {
+        Dictionary<string, int>? indexById = _chat is { Records.Count: > 0 } chat ? ChatEditing.IndexMap(chat.Messages) : null;
+
         foreach (ChatMessageItem item in Messages.Items)
-            SyncRecords(item);
+            SyncRecords(item, indexById);
     }
 
-    private void SyncRecords(ChatMessageItem item)
+    private void SyncRecords(ChatMessageItem item, Dictionary<string, int>? precomputedIndexMap = null)
     {
         List<(string Id, UIPhrase Title, string Text, bool Streaming)> desired = [];
         var hideSavedInsertions = (ReferenceEquals(item, Messages.Live) && _liveKind is ReplyKind.Variant or ReplyKind.Remake)
@@ -243,6 +294,8 @@ internal sealed partial class ChatController
 
         if (_chat is { Records.Count: > 0 } chat)
         {
+            Dictionary<string, int> indexById = precomputedIndexMap ?? ChatEditing.IndexMap(chat.Messages);
+
             for (var i = 0; i < chat.Records.Count; i++)
             {
                 ChatRecord record = chat.Records[i];
@@ -253,7 +306,7 @@ internal sealed partial class ChatController
                 if (_generating && _hiddenBackupRecordIds.Contains(record.Id))
                     continue;
 
-                if (ChatRecords.VisibleAnchorMessageId(record, chat.Messages, chat.Records) == item.Id)
+                if (ChatRecords.VisibleAnchorMessageId(record, chat.Messages, chat.Records, indexById) == item.Id)
                     desired.Add((record.Id, FormatRecordTitle(record, ResolveRecordName(record)), record.Text, false));
             }
         }
@@ -375,6 +428,21 @@ internal sealed partial class ChatController
         return null;
     }
 
+    [UICommand]
+    public async Task<UICommandResult> SelectSlashItemAsync(string key, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(key) || key.StartsWith("role:", StringComparison.Ordinal))
+            return UICommandResult.Ok();
+
+        if (key == ImpersonateAction)
+            return await ImpersonateAsync(cancellationToken).ConfigureAwait(false);
+
+        if (key.StartsWith(ScenarioRunPrefix, StringComparison.Ordinal))
+            return await RunScenarioByHandAsync(key[ScenarioRunPrefix.Length..], cancellationToken).ConfigureAwait(false);
+
+        return UICommandResult.Ok();
+    }
+
     private async Task<UICommandResult> ImpersonateAsync(CancellationToken cancellationToken)
     {
         _ = await DefaultDocuments.EnsureScenarioAsync(Data, DefaultDocuments.ImpersonateScenarioId, cancellationToken).ConfigureAwait(false);
@@ -427,12 +495,17 @@ internal sealed partial class ChatController
     {
         _hiddenBackupRecordIds.Clear();
 
+        if (chat.Records.Count == 0 || chat.Messages.Count == 0)
+            return;
+
+        Dictionary<string, int> indexById = ChatEditing.IndexMap(chat.Messages);
+
         for (var i = 0; i < chat.Records.Count; i++)
         {
             ChatRecord record = chat.Records[i];
 
             if (ChatRecords.AnchorMessageId(record, chat.Messages) is not null
-                && ChatRecords.VisibleAnchorMessageId(record, chat.Messages, chat.Records) is null)
+                && ChatRecords.VisibleAnchorMessageId(record, chat.Messages, chat.Records, indexById) is null)
             {
                 _ = _hiddenBackupRecordIds.Add(record.Id);
             }
@@ -441,6 +514,7 @@ internal sealed partial class ChatController
 
     private async Task RunManualScenarioJobAsync(string chatId, StoredDocument<Scenario> scenario, CancellationToken lifetime)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         using CancellationTokenSource generation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         Chat? startChat = null;
 
@@ -518,7 +592,7 @@ internal sealed partial class ChatController
 
     private async Task<ScenarioBatchResult> RunScenarioBatchOnOpenChatAsync(string chatId, Chat startChat, IReadOnlyList<StoredDocument<Scenario>> scenarios, bool bypassGates, bool commitImmediately, Chat? preTurnChat, CancellationToken cancellationToken)
     {
-        KoboldCppClients clients = Context.Services.GetRequiredService<KoboldCppClients>();
+        ModelClients clients = Context.Services.GetRequiredService<ModelClients>();
         var initialDraft = string.Empty;
         string? initialDraftGen = null;
         List<string> initialContinuations = [];
@@ -605,7 +679,12 @@ internal sealed partial class ChatController
                 SyncRecords(previousItem);
 
             if (Messages.Held(anchorMessageId) is ChatMessageItem item)
-                SyncRecords(item);
+            {
+                if (previousAnchorId == anchorMessageId && item.Records.TryGet(streamId, out ChatRecordItem? existingStream))
+                    existingStream.Text = shown;
+                else
+                    SyncRecords(item);
+            }
         }, CancellationToken.None).ConfigureAwait(false);
     }
 
@@ -693,7 +772,10 @@ internal sealed partial class ChatController
         }, CancellationToken.None).ConfigureAwait(false);
 
         if (commitImmediately && Data.Chats.Exists(chatId))
-            await Chats.WriteAsync(chatId, liveChat, CancellationToken.None).ConfigureAwait(false);
+        {
+            await WriteChatAsync(chatId, liveChat, CancellationToken.None).ConfigureAwait(false);
+            GalleryPictures.SweepUnreferencedChatMedia(Data, chatId, liveChat.Visuals);
+        }
     }
 
     private void ClearScenarioStreams(string scenarioId)
@@ -712,6 +794,7 @@ internal sealed partial class ChatController
     {
         await Context.Runtime.InvokeAsync(() =>
         {
+            Activity.Clear(this);
             _streamingRecords.Clear();
             _generating = false;
             _generation = null;
@@ -806,7 +889,7 @@ internal sealed partial class ChatController
             return Notify("chatai.scenarios.record-empty", UIColorStyle.Warning);
 
         if (changed is not null && chatId is not null)
-            await Chats.WriteAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
+            await WriteChatAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
 
         return UICommandResult.Ok();
     }
@@ -848,7 +931,7 @@ internal sealed partial class ChatController
             return Notify("chatai.chat.busy", UIColorStyle.Info);
 
         if (changed is not null && chatId is not null)
-            await Chats.WriteAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
+            await WriteChatAsync(chatId, changed, cancellationToken).ConfigureAwait(false);
 
         return UICommandResult.Ok();
     }

@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NE.ChatAI.Characters;
 using NE.ChatAI.Chats;
 using NE.ChatAI.Hosting;
+using NE.ChatAI.Prompts;
 using NE.ChatAI.Settings;
 using NE.ChatAI.Storage;
 
@@ -227,7 +228,7 @@ internal abstract partial class ShellController
         {
             ChatSummary item = loaded[i];
             merged.Add(byId.TryGetValue(item.Id, out ChatSummary? existing) && existing.LastAt > item.LastAt
-                ? item with { LastAt = existing.LastAt, LastText = existing.LastText }
+                ? item with { LastAt = existing.LastAt, LastText = existing.LastText, LastIsGreeting = existing.LastIsGreeting }
                 : item);
         }
 
@@ -459,7 +460,7 @@ internal abstract partial class ShellController
         {
             ChatSummary chat = chats[i];
             UIPhrase title = EntryTitle(chat);
-            var preview = Preview(chat.LastText);
+            var preview = Preview(chat.LastText, chat.LastIsGreeting, chat.CharacterId, chat.PersonaId, chat.CharacterName);
             UIPhrase description = UIPhrase.Text(preview);
             UIVisibility descriptionVisibility = preview.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
             UIVisibility activeVisibility = chat.Id == OpenChatId ? UIVisibility.Visible : UIVisibility.Collapsed;
@@ -495,12 +496,37 @@ internal abstract partial class ShellController
                 ? UIPhrase.Text(chat.Name)
                 : UIPhrase.Of("chatai.chats.at", ("at", new UIMoment(chat.LastAt, UITimestampFormat.Relative)));
 
-    /// <summary>The chat's last words on one line, with the markup a message is written in taken off.</summary>
-    private static string Preview(string lastText)
+    /// <summary>The chat's last words on one line, with greeting name macros expanded and inline markup taken off.</summary>
+    private string Preview(string lastText, bool expandNames, string? characterId, string? chatPersonaId, string? fallbackCharacterName = null)
     {
-        var text = UIInlineMarkup.ToPlainText(lastText).ReplaceLineEndings(" ").Trim();
+        var expanded = expandNames ? ExpandPreviewNames(lastText, characterId, chatPersonaId, fallbackCharacterName) : lastText;
+        var text = UIInlineMarkup.ToPlainText(expanded).ReplaceLineEndings(" ").Trim();
 
         return text.Length <= PreviewLength ? text : string.Concat(text.AsSpan(0, PreviewLength), "…");
+    }
+
+    private string ExpandPreviewNames(string text, string? characterId, string? chatPersonaId, string? fallbackCharacterName)
+    {
+        if (!text.Contains("{{", StringComparison.Ordinal))
+            return text;
+
+        Character? character = characterId is null ? null : KnownCharacters.FirstOrDefault(stored => stored.Id == characterId)?.Document;
+        var characterName = !string.IsNullOrWhiteSpace(character?.Name)
+            ? character.Name
+            : !string.IsNullOrWhiteSpace(fallbackCharacterName) ? fallbackCharacterName : AppName;
+        var effectivePersonaId = !string.IsNullOrWhiteSpace(chatPersonaId)
+            ? chatPersonaId
+            : !string.IsNullOrWhiteSpace(character?.Persona) ? character.Persona : DefaultPersonaId;
+        var personaName = effectivePersonaId is null
+            ? null
+            : KnownPersonas.FirstOrDefault(stored => stored.Id == effectivePersonaId)?.Document.Name;
+        var userName = string.IsNullOrWhiteSpace(personaName) ? DefaultUserName : personaName;
+
+        return Macros.Render(text, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["char"] = characterName,
+            ["user"] = userName
+        });
     }
 
     protected string? CharacterOfChat(string chatId)
@@ -539,15 +565,15 @@ internal abstract partial class ShellController
         }
     }
 
-    protected void ShowLastWords(string chatId, string lastText, bool bumpToTop = false)
+    protected void ShowLastWords(string chatId, string lastText, bool bumpToTop = false, bool lastIsGreeting = false)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        ChatSummary? updatedSummary = UpdateChatSummary(chatId, lastText, bumpToTop, now);
+        ChatSummary? updatedSummary = UpdateChatSummary(chatId, lastText, bumpToTop, lastIsGreeting, now);
 
         if (!ChatEntries.TryGet(chatId, out ChatRow? entry))
             return;
 
-        var preview = Preview(lastText);
+        var preview = Preview(lastText, lastIsGreeting, updatedSummary?.CharacterId, updatedSummary?.PersonaId, updatedSummary?.CharacterName);
         entry.Description = UIPhrase.Text(preview);
         entry.DescriptionVisibility = preview.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
 
@@ -560,7 +586,7 @@ internal abstract partial class ShellController
         }
     }
 
-    private ChatSummary? UpdateChatSummary(string chatId, string lastText, bool bumpToTop, DateTimeOffset now)
+    private ChatSummary? UpdateChatSummary(string chatId, string lastText, bool bumpToTop, bool lastIsGreeting, DateTimeOffset now)
     {
         var index = -1;
 
@@ -578,8 +604,8 @@ internal abstract partial class ShellController
 
         ChatSummary current = _chats[index];
         ChatSummary updated = bumpToTop
-            ? current with { LastAt = now, LastText = lastText }
-            : current with { LastText = lastText };
+            ? current with { LastAt = now, LastText = lastText, LastIsGreeting = lastIsGreeting }
+            : current with { LastText = lastText, LastIsGreeting = lastIsGreeting };
 
         List<ChatSummary> next = [.. _chats];
 
@@ -647,8 +673,11 @@ internal abstract partial class ShellController
         if (!Slug.IsValidId(cardId))
             return UICommandResult.Ok();
 
-        if (IsGenerating && scope == TagScope.Character && cardId == OpenCharacterId)
+        if ((scope == TagScope.Character && (Activity.IsCharacterGenerating(cardId) || (IsGenerating && cardId == OpenCharacterId)))
+            || (scope == TagScope.Persona && Activity.IsPersonaGenerating(cardId)))
+        {
             return Notify("chatai.chat.busy", UIColorStyle.Info);
+        }
 
         string? name;
         string questionKey;
@@ -694,6 +723,7 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task<UICommandResult> DeletePanelCardAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var cardId = _deletingCardId;
         var list = _deletingCardList ?? PanelList;
 
@@ -710,8 +740,11 @@ internal abstract partial class ShellController
         if (cardId is null || !Slug.IsValidId(cardId))
             return UICommandResult.Ok([new CloseDialogEffect(dialogKey)]);
 
-        if (IsGenerating && list == CharactersList && cardId == OpenCharacterId)
+        if ((list == CharactersList && (Activity.IsCharacterGenerating(cardId) || (IsGenerating && cardId == OpenCharacterId)))
+            || (list == PersonasList && Activity.IsPersonaGenerating(cardId)))
+        {
             return UICommandResult.Ok([new CloseDialogEffect(dialogKey), new ShowNotificationEffect("chatai.chat.busy", UIColorStyle.Info)]);
+        }
 
         List<ClientEffect> effects = [new CloseDialogEffect(dialogKey)];
 
@@ -746,6 +779,18 @@ internal abstract partial class ShellController
 
                 if (_editingCardWorld == cardId)
                     _editingCardWorld = null;
+
+                foreach (StoredDocument<Character> stored in KnownCharacters)
+                {
+                    if (string.Equals(stored.Document.World, cardId, StringComparison.Ordinal))
+                        await Data.Characters.WriteAsync(stored.Id, stored.Document with { World = null }, cancellationToken).ConfigureAwait(false);
+                }
+
+                foreach (StoredDocument<Persona> stored in KnownPersonas)
+                {
+                    if (string.Equals(stored.Document.World, cardId, StringComparison.Ordinal))
+                        await Data.Personas.WriteAsync(stored.Id, stored.Document with { World = null }, cancellationToken).ConfigureAwait(false);
+                }
 
                 break;
 
@@ -828,6 +873,8 @@ internal abstract partial class ShellController
 
     private async Task<string?> StartPanelChatAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_panelCharacterId is not string characterId)
             return null;
 
@@ -853,7 +900,7 @@ internal abstract partial class ShellController
         if (!Slug.IsValidId(chatId) || _chats.FirstOrDefault(chat => chat.Id == chatId) is not ChatSummary summary)
             return UICommandResult.Ok();
 
-        if (IsGenerating && chatId == OpenChatId)
+        if (Activity.IsChatGenerating(chatId) || (IsGenerating && chatId == OpenChatId))
             return Notify("chatai.chat.busy", UIColorStyle.Info);
 
         _renamingChatId = chatId;
@@ -866,11 +913,12 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task<UICommandResult> RenamePanelChatAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var chatId = _renamingChatId;
         var rawTitle = RenameChatTitle.Trim();
         _renamingChatId = null;
 
-        if (IsGenerating && chatId == OpenChatId)
+        if (Activity.IsChatGenerating(chatId) || (IsGenerating && chatId == OpenChatId))
             return UICommandResult.Ok([new CloseDialogEffect(RenameChatDialogKey), new ShowNotificationEffect("chatai.chat.busy", UIColorStyle.Info)]);
 
         if (chatId is null || !Slug.IsValidId(chatId) || await Chats.ReadAsync(chatId, cancellationToken).ConfigureAwait(false) is not Chat chat)
@@ -894,7 +942,7 @@ internal abstract partial class ShellController
         if (!Slug.IsValidId(chatId) || !_chats.Any(chat => chat.Id == chatId))
             return UICommandResult.Ok();
 
-        if (IsGenerating && chatId == OpenChatId)
+        if (Activity.IsChatGenerating(chatId) || (IsGenerating && chatId == OpenChatId))
             return Notify("chatai.chat.busy", UIColorStyle.Info);
 
         _deletingChatId = chatId;
@@ -906,10 +954,11 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task<UICommandResult> DeletePanelChatAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var chatId = _deletingChatId;
         _deletingChatId = null;
 
-        if (IsGenerating && chatId == OpenChatId)
+        if (Activity.IsChatGenerating(chatId) || (IsGenerating && chatId == OpenChatId))
             return UICommandResult.Ok([new CloseDialogEffect(DeleteChatDialogKey), new ShowNotificationEffect("chatai.chat.busy", UIColorStyle.Info)]);
 
         if (chatId is null || !Chats.Delete(chatId))

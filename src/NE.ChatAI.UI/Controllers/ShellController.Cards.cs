@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NE.ChatAI.Characters;
+using NE.ChatAI.Chats;
 using NE.ChatAI.Prompts;
 using NE.ChatAI.Settings;
 using NE.ChatAI.Storage;
@@ -47,7 +48,15 @@ internal abstract partial class CardFoldItem : RecursiveObservable, IBindableIte
 }
 
 /// <summary>One of a character's first messages: the variant a new chat opens with.</summary>
-internal sealed partial class GreetingItem : CardFoldItem;
+internal sealed partial class GreetingItem : CardFoldItem
+{
+    public override void RefreshHeader()
+    {
+        IReadOnlyList<ChatDraftSegment> segments = ChatComposer.Parse(Text, MessageRole.Character);
+
+        Header = segments.Count > 0 ? FirstLineHeader(segments[0].Text) : FirstLineHeader(Text);
+    }
+}
 
 /// <summary>One article of a world in its editor dialog: its title, its words, any triggers that wake it, where they go and whether they go.</summary>
 internal sealed partial class ArticleItem : CardFoldItem
@@ -240,6 +249,7 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task<UICommandResult> CreateCardAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var list = _creatingCardList ?? PanelList;
         var typed = NewCardName.Trim();
         _creatingCardList = null;
@@ -518,6 +528,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task SaveCardAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_editingCardId is not string cardId || !Slug.IsValidId(cardId))
             return;
 
@@ -531,7 +543,7 @@ internal abstract partial class ShellController
                 if (await Data.Personas.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not Persona persona)
                     return;
 
-                var personaName = ResolveEditableCardName(name, persona.Name, allowRename: !IsGenerating || cardId != ActivePersonaId);
+                var personaName = ResolveEditableCardName(name, persona.Name, allowRename: !Activity.IsPersonaGenerating(cardId) && (!IsGenerating || cardId != ActivePersonaId));
                 var newPersonaId = await DocumentRenames.SavePersonaAsync(Data, cardId, persona with { Name = personaName, Description = description, World = _editingCardWorld }, cancellationToken).ConfigureAwait(false);
 
                 if (!string.Equals(newPersonaId, cardId, StringComparison.Ordinal))
@@ -563,7 +575,7 @@ internal abstract partial class ShellController
                     return;
 
                 _editingCardPersona = CardPersonaId == InheritedPersona ? null : CardPersonaId;
-                var characterName = ResolveEditableCardName(name, character.Name, allowRename: !IsGenerating || cardId != OpenCharacterId);
+                var characterName = ResolveEditableCardName(name, character.Name, allowRename: !Activity.IsCharacterGenerating(cardId) && (!IsGenerating || cardId != OpenCharacterId));
                 Character updatedCharacter = ApplyCharacterFields(character with { Name = characterName, Description = description, Persona = _editingCardPersona, World = _editingCardWorld });
                 var newCharacterId = await DocumentRenames.SaveCharacterAsync(Data, cardId, updatedCharacter, cancellationToken).ConfigureAwait(false);
 
@@ -651,6 +663,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task SaveCardAvatarAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_editingCardId is not string id || await TakePictureAsync(CardAvatar, cancellationToken).ConfigureAwait(false) is not var (content, contentType))
             return;
 
@@ -681,6 +695,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task SaveCharacterBackgroundAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_editingCardId is not string id || _editingCardScope != TagScope.Character || await TakePictureAsync(CharacterBackground, cancellationToken).ConfigureAwait(false) is not var (content, contentType))
             return;
 
@@ -693,6 +709,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task RemoveCharacterBackgroundAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_editingCardId is not string id || _editingCardScope != TagScope.Character)
             return;
 
@@ -705,6 +723,7 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task UploadCharacterGalleryAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var selectionId = CharacterGallerySelectionId;
         CharacterGallerySelectionId = null;
 
@@ -733,6 +752,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task ReplaceCharacterGalleryAsync(string imageId, CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_editingCardId is not string id || _editingCardScope != TagScope.Character || !CharacterGallery.TryGet(imageId, out GalleryItem? item))
             return;
 
@@ -760,6 +781,7 @@ internal abstract partial class ShellController
 
         if (action == GalleryDeleteAction)
         {
+            using IDisposable originScope = TrackWriteOrigin();
             await GalleryPictures.DeleteCharacterAsync(Data, id, imageId, cancellationToken).ConfigureAwait(false);
             _ = CharacterGallery.Remove(imageId);
             await OnCardChangedAsync(cancellationToken).ConfigureAwait(false);
@@ -781,6 +803,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task<UICommandResult> SaveGalleryTagAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_taggingImageId is not string imageId)
             return UICommandResult.Ok([new CloseDialogEffect(GalleryTagDialogKey)]);
 
@@ -850,6 +874,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task SavePersonaDefaultAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_editingCardId is not string id || _editingCardScope != TagScope.Persona)
             return;
 
@@ -886,6 +912,8 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task<UICommandResult> DuplicateEditingCardAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (_editingCardId is not string sourceId || !Slug.IsValidId(sourceId))
             return UICommandResult.Ok();
 

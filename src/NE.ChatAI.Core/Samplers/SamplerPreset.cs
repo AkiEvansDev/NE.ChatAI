@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using NE.ChatAI.Connections;
 using NE.ChatAI.Storage;
 
 namespace NE.ChatAI.Samplers;
@@ -125,9 +126,9 @@ public sealed record GenerationSamplers
 
     public int TopK { get; init; }
 
-    public double MinP { get; init; }
+    public double? MinP { get; init; }
 
-    public double RepetitionPenalty { get; init; }
+    public double? RepetitionPenalty { get; init; }
 
     public long Seed { get; init; }
 
@@ -159,36 +160,38 @@ public sealed record GenerationSamplers
 
     public MirostatSampler? Mirostat { get; init; }
 
-    /// <summary>Snapshots the samplers <paramref name="samplers"/> actually puts to work under <paramref name="seed"/>.</summary>
-    public static GenerationSamplers From(SamplerPreset samplers, long seed, bool? thinking = null)
+    /// <summary>Snapshots the samplers <paramref name="samplers"/> actually sends to <paramref name="backend"/> under <paramref name="seed"/>.</summary>
+    public static GenerationSamplers From(SamplerPreset samplers, long seed, bool? thinking = null, BackendKind backend = BackendKind.KoboldCpp, bool extendedSamplers = false)
     {
         ArgumentNullException.ThrowIfNull(samplers);
 
-        var penalizesRepetition = samplers.RepetitionPenalty != 1;
+        var kobold = backend == BackendKind.KoboldCpp;
+        var openWeights = kobold || extendedSamplers;
+        var penalizesRepetition = openWeights && samplers.RepetitionPenalty != 1;
 
         return new GenerationSamplers
         {
             ReplyLength = samplers.ReplyLength,
             Temperature = samplers.Temperature,
             TopP = samplers.TopP,
-            TopK = samplers.TopK,
-            MinP = samplers.MinP,
-            RepetitionPenalty = samplers.RepetitionPenalty,
+            TopK = openWeights ? samplers.TopK : 0,
+            MinP = openWeights ? samplers.MinP : null,
+            RepetitionPenalty = openWeights ? samplers.RepetitionPenalty : null,
             Seed = seed,
             Thinking = thinking,
-            RepetitionPenaltyRange = penalizesRepetition ? samplers.RepetitionPenaltyRange : null,
-            RepetitionPenaltySlope = penalizesRepetition && samplers.RepetitionPenaltySlope != 1 ? samplers.RepetitionPenaltySlope : null,
-            TypicalP = samplers.TypicalP != 1 ? samplers.TypicalP : null,
-            Tfs = samplers.Tfs != 1 ? samplers.Tfs : null,
-            TopA = samplers.TopA != 0 ? samplers.TopA : null,
+            RepetitionPenaltyRange = kobold && penalizesRepetition ? samplers.RepetitionPenaltyRange : null,
+            RepetitionPenaltySlope = kobold && penalizesRepetition && samplers.RepetitionPenaltySlope != 1 ? samplers.RepetitionPenaltySlope : null,
+            TypicalP = kobold && samplers.TypicalP != 1 ? samplers.TypicalP : null,
+            Tfs = kobold && samplers.Tfs != 1 ? samplers.Tfs : null,
+            TopA = openWeights && samplers.TopA != 0 ? samplers.TopA : null,
             PresencePenalty = samplers.PresencePenalty != 0 ? samplers.PresencePenalty : null,
             FrequencyPenalty = samplers.FrequencyPenalty != 0 ? samplers.FrequencyPenalty : null,
-            SmoothingFactor = samplers.SmoothingFactor != 0 ? samplers.SmoothingFactor : null,
-            NSigma = samplers.NSigma != 0 ? samplers.NSigma : null,
-            Dry = samplers.Dry.Multiplier != 0 ? samplers.Dry : null,
-            Xtc = samplers.Xtc.Probability != 0 ? samplers.Xtc : null,
-            DynamicTemperature = samplers.DynamicTemperature,
-            Mirostat = samplers.Mirostat is { Mode: > 0 } mirostat ? mirostat : null
+            SmoothingFactor = kobold && samplers.SmoothingFactor != 0 ? samplers.SmoothingFactor : null,
+            NSigma = kobold && samplers.NSigma != 0 ? samplers.NSigma : null,
+            Dry = kobold && samplers.Dry.Multiplier != 0 ? samplers.Dry : null,
+            Xtc = kobold && samplers.Xtc.Probability != 0 ? samplers.Xtc : null,
+            DynamicTemperature = kobold ? samplers.DynamicTemperature : null,
+            Mirostat = kobold && samplers.Mirostat is { Mode: > 0 } mirostat ? mirostat : null
         };
     }
 }

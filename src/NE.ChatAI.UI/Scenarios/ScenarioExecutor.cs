@@ -82,7 +82,7 @@ internal static class ScenarioExecutor
         return ordered;
     }
 
-    public static async Task<ScenarioExecutionOutcome> RunOnChatAsync(IServiceProvider services, DataFolder data, KoboldCppClients clients, Chat chat, StoredDocument<Scenario> scenario, ActiveGenerations? activeGenerations, Func<string, string, string, string, ValueTask>? onStreamChunkAsync, CancellationToken cancellationToken, string initialDraft = "", Func<string, ValueTask>? onDraftChunkAsync = null, string? chatId = null, bool bypassGates = true, Chat? preTurnChat = null, Func<int, int>? randomNext = null)
+    public static async Task<ScenarioExecutionOutcome> RunOnChatAsync(IServiceProvider services, DataFolder data, ModelClients clients, Chat chat, StoredDocument<Scenario> scenario, ActiveGenerations? activeGenerations, Func<string, string, string, string, ValueTask>? onStreamChunkAsync, CancellationToken cancellationToken, string initialDraft = "", Func<string, ValueTask>? onDraftChunkAsync = null, string? chatId = null, bool bypassGates = true, Chat? preTurnChat = null, Func<int, int>? randomNext = null)
     {
         ArgumentNullException.ThrowIfNull(chat);
         ArgumentNullException.ThrowIfNull(scenario);
@@ -97,7 +97,7 @@ internal static class ScenarioExecutor
         return await ExecuteScopeAsync(chat, document, scope, cancellationToken).ConfigureAwait(false);
     }
 
-    public static async Task<ScenarioRunScope> CreateScopeAsync(IServiceProvider services, DataFolder data, KoboldCppClients clients, Chat chat, string scenarioId, string scenarioName, UINodeDocument document, bool commitToChat, ActiveGenerations? activeGenerations, Func<string, string, string, string, ValueTask>? onStreamChunkAsync, CancellationToken cancellationToken, string initialDraft = "", Func<string, ValueTask>? onDraftChunkAsync = null, string? chatId = null, bool bypassGates = false, Chat? preTurnChat = null, Func<int, int>? randomNext = null, ScenarioTrigger? trigger = null)
+    public static async Task<ScenarioRunScope> CreateScopeAsync(IServiceProvider services, DataFolder data, ModelClients clients, Chat chat, string scenarioId, string scenarioName, UINodeDocument document, bool commitToChat, ActiveGenerations? activeGenerations, Func<string, string, string, string, ValueTask>? onStreamChunkAsync, CancellationToken cancellationToken, string initialDraft = "", Func<string, ValueTask>? onDraftChunkAsync = null, string? chatId = null, bool bypassGates = false, Chat? preTurnChat = null, Func<int, int>? randomNext = null, ScenarioTrigger? trigger = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(data);
@@ -138,7 +138,7 @@ internal static class ScenarioExecutor
         return new ScenarioEnvironment(settings, activeProfile, resolvedProfiles, samplers, character, persona, world, characterName, userName);
     }
 
-    private static ScenarioRunScope CreateScopeFromEnvironment(IServiceProvider services, DataFolder data, KoboldCppClients clients, ScenarioEnvironment environment, Chat chat, string scenarioId, string scenarioName, UINodeDocument document, bool commitToChat, ActiveGenerations? activeGenerations, Func<string, string, string, string, ValueTask>? onStreamChunkAsync, string initialDraft, Func<string, ValueTask>? onDraftChunkAsync, string? chatId, bool bypassGates, Chat? preTurnChat, Func<int, int>? randomNext, ScenarioTrigger trigger)
+    private static ScenarioRunScope CreateScopeFromEnvironment(IServiceProvider services, DataFolder data, ModelClients clients, ScenarioEnvironment environment, Chat chat, string scenarioId, string scenarioName, UINodeDocument document, bool commitToChat, ActiveGenerations? activeGenerations, Func<string, string, string, string, ValueTask>? onStreamChunkAsync, string initialDraft, Func<string, ValueTask>? onDraftChunkAsync, string? chatId, bool bypassGates, Chat? preTurnChat, Func<int, int>? randomNext, ScenarioTrigger trigger)
         => new(services)
         {
             Data = data,
@@ -171,6 +171,7 @@ internal static class ScenarioExecutor
     private static async Task<ScenarioExecutionOutcome> ExecuteScopeAsync(Chat inputChat, UINodeDocument document, ScenarioRunScope scope, CancellationToken cancellationToken)
     {
         UINodeRunner runner = new(ScenarioCatalog.Resolve(scope), scope);
+        var committed = false;
 
         try
         {
@@ -184,6 +185,7 @@ internal static class ScenarioExecutor
 
             ScenarioDelta delta = scope.CreateDelta();
             Chat updated = delta.ApplyTo(inputChat);
+            committed = true;
 
             return new ScenarioExecutionOutcome(true, updated, delta, Draft: delta.Draft, DraftGenerationId: delta.DraftGenerationId);
         }
@@ -191,9 +193,13 @@ internal static class ScenarioExecutor
         {
             return new ScenarioExecutionOutcome(false, inputChat, ScenarioDelta.Empty, Cancelled: true);
         }
+        finally
+        {
+            scope.CleanupUncommittedMedia(committed);
+        }
     }
 
-    public static async Task<Chat> RunBatchAsync(IServiceProvider services, DataFolder data, KoboldCppClients clients, Chat initialChat, IReadOnlyList<StoredDocument<Scenario>> scenarios, ScenarioBatchCallbacks callbacks, CancellationToken cancellationToken, string initialDraft = "", string? chatId = null)
+    public static async Task<Chat> RunBatchAsync(IServiceProvider services, DataFolder data, ModelClients clients, Chat initialChat, IReadOnlyList<StoredDocument<Scenario>> scenarios, ScenarioBatchCallbacks callbacks, CancellationToken cancellationToken, string initialDraft = "", string? chatId = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(data);

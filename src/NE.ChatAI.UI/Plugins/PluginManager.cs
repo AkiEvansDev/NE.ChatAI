@@ -102,7 +102,15 @@ internal sealed class PluginManager : IDisposable
             var bytes = new byte[stream.Length];
             stream.ReadExactly(bytes);
 
-            if (DocumentJson.TryRead<InstalledPluginsDocument>(bytes)?.Plugins is not { Count: > 0 } items)
+            InstalledPluginsDocument? parsed = DocumentJson.TryRead<InstalledPluginsDocument>(bytes);
+
+            if (parsed is null)
+            {
+                PreserveUnreadableStateFile(statePath);
+                return [];
+            }
+
+            if (parsed.Plugins is not { Count: > 0 } items)
                 return [];
 
             List<InstalledPluginRecord> valid = [with(items.Count)];
@@ -127,7 +135,22 @@ internal sealed class PluginManager : IDisposable
         }
         catch (Exception)
         {
+            PreserveUnreadableStateFile(statePath);
             return [];
+        }
+    }
+
+    private static void PreserveUnreadableStateFile(string statePath)
+    {
+        try
+        {
+            var backupPath = statePath + ".bak";
+
+            if (File.Exists(statePath) && !File.Exists(backupPath))
+                File.Copy(statePath, backupPath, overwrite: false);
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -452,22 +475,24 @@ internal sealed class PluginManager : IDisposable
     private async Task<(GitHubReleaseInfo? Release, PluginErrorKind Error, string? Detail)> FetchLatestReleaseAsync(string repository, CancellationToken cancellationToken)
     {
         HttpClient client = CreateGitHubClient();
+        using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
 
         try
         {
-            using HttpResponseMessage response = await client.GetAsync(new Uri($"repos/{repository}/releases/latest", UriKind.Relative), cancellationToken).ConfigureAwait(false);
+            using HttpResponseMessage response = await client.GetAsync(new Uri($"repos/{repository}/releases/latest", UriKind.Relative), timeoutCts.Token).ConfigureAwait(false);
 
             if (response.StatusCode == HttpStatusCode.NotFound)
-                return await FetchFirstNonDraftReleaseAsync(client, repository, cancellationToken).ConfigureAwait(false);
+                return await FetchFirstNonDraftReleaseAsync(client, repository, timeoutCts.Token).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
                 return (null, PluginErrorKind.NetworkFailed, $"HTTP {(int)response.StatusCode}");
 
-            Stream body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            Stream body = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
 
             await using (body.ConfigureAwait(false))
             {
-                using JsonDocument doc = await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken).ConfigureAwait(false);
+                using JsonDocument doc = await JsonDocument.ParseAsync(body, cancellationToken: timeoutCts.Token).ConfigureAwait(false);
 
                 return ParseReleaseElement(doc.RootElement);
             }
@@ -563,10 +588,12 @@ internal sealed class PluginManager : IDisposable
     private async Task<(byte[]? Bytes, PluginErrorKind Error, string? Detail)> DownloadBytesAsync(Uri url, long maxBytes, CancellationToken cancellationToken)
     {
         HttpClient client = CreateGitHubClient();
+        using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(60));
 
         try
         {
-            using HttpResponseMessage response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            using HttpResponseMessage response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
                 return (null, PluginErrorKind.NetworkFailed, $"HTTP {(int)response.StatusCode}");
@@ -574,7 +601,7 @@ internal sealed class PluginManager : IDisposable
             if (response.Content.Headers.ContentLength is long length && length > maxBytes)
                 return (null, PluginErrorKind.ManifestInvalid, $"Plugin download exceeds the {FormatLimit(maxBytes)} limit.");
 
-            Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            Stream stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
 
             await using (stream.ConfigureAwait(false))
             {
@@ -584,7 +611,7 @@ internal sealed class PluginManager : IDisposable
 
                 while (true)
                 {
-                    var read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
+                    var read = await stream.ReadAsync(chunk, timeoutCts.Token).ConfigureAwait(false);
 
                     if (read == 0)
                         break;
@@ -594,7 +621,7 @@ internal sealed class PluginManager : IDisposable
                     if (total > maxBytes)
                         return (null, PluginErrorKind.ManifestInvalid, $"Plugin download exceeds the {FormatLimit(maxBytes)} limit.");
 
-                    await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                    await buffer.WriteAsync(chunk.AsMemory(0, read), timeoutCts.Token).ConfigureAwait(false);
                 }
 
                 return (buffer.ToArray(), PluginErrorKind.None, null);
@@ -669,7 +696,7 @@ internal sealed class PluginManager : IDisposable
             _ = Directory.CreateDirectory(PluginDirectoryOf(pluginId));
 
             if (Directory.Exists(targetDir))
-                Directory.Delete(targetDir, recursive: true);
+                DeleteDirectoryClearingReadOnly(targetDir);
 
             Directory.Move(packageRoot, targetDir);
 
@@ -729,7 +756,7 @@ internal sealed class PluginManager : IDisposable
         {
             return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: exception.Message);
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: exception.Message);
         }
@@ -848,11 +875,24 @@ internal sealed class PluginManager : IDisposable
         return -1;
     }
 
+    private static void DeleteDirectoryClearingReadOnly(string directory)
+    {
+        foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        {
+            FileAttributes attrs = File.GetAttributes(file);
+
+            if ((attrs & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+        }
+
+        Directory.Delete(directory, recursive: true);
+    }
+
     private static void TryDeleteDirectory(string directory)
     {
         try
         {
-            Directory.Delete(directory, recursive: true);
+            DeleteDirectoryClearingReadOnly(directory);
         }
         catch (IOException)
         {

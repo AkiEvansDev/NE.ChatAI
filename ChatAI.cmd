@@ -77,13 +77,21 @@ if "%CHECK_UPDATE%"=="1" (
         "        Write-Host $action -ForegroundColor Cyan;" ^
         "        $zipPath = Join-Path ([IO.Path]::GetTempPath()) ('chatai-' + [Guid]::NewGuid().ToString('N') + '.zip');" ^
         "        $staging = Join-Path $root '.update-staging';" ^
+        "        $backupDir = Join-Path $root 'app.old';" ^
         "        try {" ^
         "            Invoke-WebRequest -Uri $asset.browser_download_url -Headers @{ 'User-Agent' = 'NE.ChatAI-Launcher' } -OutFile $zipPath;" ^
         "            if (Test-Path $staging) { Remove-Item -Recurse -Force $staging };" ^
+        "            if (Test-Path $backupDir) { Remove-Item -Recurse -Force $backupDir };" ^
         "            [IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $staging);" ^
         "            $stagedApp = if (Test-Path (Join-Path $staging 'app\NE.ChatAI.Web.exe')) { Join-Path $staging 'app' } else { $staging };" ^
-        "            if (Test-Path $appDir) { Remove-Item -Recurse -Force $appDir };" ^
-        "            Move-Item -Path $stagedApp -Destination $appDir -Force;" ^
+        "            if (Test-Path $appDir) { Move-Item -Path $appDir -Destination $backupDir -Force };" ^
+        "            try {" ^
+        "                Move-Item -Path $stagedApp -Destination $appDir -Force;" ^
+        "            } catch {" ^
+        "                if ((-not (Test-Path $appDir)) -and (Test-Path $backupDir)) { Move-Item -Path $backupDir -Destination $appDir -Force };" ^
+        "                throw;" ^
+        "            }" ^
+        "            if (Test-Path $backupDir) { Remove-Item -Recurse -Force $backupDir -ErrorAction SilentlyContinue };" ^
         "            [IO.File]::WriteAllText($versionFile, $latest + [Environment]::NewLine);" ^
         "            Write-Host ('Ready: ' + $latest) -ForegroundColor Green;" ^
         "        } finally {" ^
@@ -123,7 +131,8 @@ echo   Data:  %DATA_DIR%
 echo.
 
 if "%OPEN_BROWSER%"=="1" (
-    start "" "http://localhost:%PORT%"
+    start "" /b powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command ^
+        "$port = [int]$env:PORT; for ($i = 0; $i -lt 50; $i++) { try { $c = [Net.Sockets.TcpClient]::new(); $c.Connect('127.0.0.1', $port); $c.Close(); Start-Process ('http://localhost:' + $port); break } catch { Start-Sleep -Milliseconds 200 } }"
 )
 
 pushd "%APP_DIR%"

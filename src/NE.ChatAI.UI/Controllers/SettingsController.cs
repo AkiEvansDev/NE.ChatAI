@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using NE.ChatAI.Backends;
 using NE.ChatAI.Characters;
 using NE.ChatAI.Connections;
 using NE.ChatAI.Prompts;
 using NE.ChatAI.Samplers;
+using NE.ChatAI.Secrets;
 using NE.ChatAI.Settings;
 using NE.ChatAI.Storage;
 
@@ -46,6 +48,18 @@ internal sealed partial class SettingsController : ShellController
     public const string DeleteAction = "delete";
 
     private static readonly string[] Kinds = [ConnectionKind, FormatKind, SystemPromptKind, PromptKind, SamplersKind];
+
+    public static IReadOnlyList<OptionItem> ConnectionPresetOptions { get; } =
+    [
+        new OptionItem { Id = ConnectionPresets.ManualId, Title = "chatai.connection.preset.manual" },
+        new OptionItem { Id = ConnectionPresets.KoboldCppId, Title = "chatai.connection.preset.koboldcpp" },
+        new OptionItem { Id = ConnectionPresets.OpenRouterId, Title = "chatai.connection.preset.openrouter" },
+        new OptionItem { Id = ConnectionPresets.FeatherlessId, Title = "chatai.connection.preset.featherless" },
+        new OptionItem { Id = ConnectionPresets.DeepSeekId, Title = "chatai.connection.preset.deepseek" },
+        new OptionItem { Id = ConnectionPresets.GroqId, Title = "chatai.connection.preset.groq" },
+        new OptionItem { Id = ConnectionPresets.LocalOpenAIId, Title = "chatai.connection.preset.local-openai" }
+    ];
+
     private static readonly PathSegment TabSegment = PathSegment.ForProperty(nameof(Tab));
 
     private static readonly HashSet<string> KnownTabs =
@@ -75,6 +89,7 @@ internal sealed partial class SettingsController : ShellController
     /// <summary>The kind for which the name dialog is creating a new document or a copy.</summary>
     private string? _creatingKind;
     private bool _creatingCopy;
+    private string? _shownConnectionModel;
 
     [RecursiveMember(false)]
     public string Tab
@@ -99,6 +114,9 @@ internal sealed partial class SettingsController : ShellController
     [RecursiveMember]
     public partial DocumentEditor<ConnectionProfile, ConnectionDraft> Connection { get; set; } = new();
 
+    [RecursiveMember(false)]
+    public RecursiveCollection<OptionItem> ConnectionModelOptions { get; } = [];
+
     [RecursiveMember]
     public partial DocumentEditor<ModelFormat, FormatDraft> Format { get; set; } = new();
 
@@ -119,6 +137,12 @@ internal sealed partial class SettingsController : ShellController
 
     [RecursiveMember]
     public partial UIPhrase? RenameDialogAction { get; set; } = new("chatai.settings.rename");
+
+    [RecursiveMember]
+    public partial UIVisibility ConnectionPresetVisibility { get; set; } = UIVisibility.Collapsed;
+
+    [RecursiveMember]
+    public partial string NewConnectionPreset { get; set; } = ConnectionPresets.ManualId;
 
     [RecursiveMember]
     public partial string RenameName { get; set; } = string.Empty;
@@ -184,10 +208,26 @@ internal sealed partial class SettingsController : ShellController
         Prompt.Attach(Data.Prompts, static () => new PromptPreset(), () => PromptOptions, (id, doc, ct) => DocumentRenames.SavePromptAsync(Data, id, doc, ct));
         Samplers.Attach(Data.Samplers, static () => new SamplerPreset(), () => SamplerOptions, (id, doc, ct) => DocumentRenames.SaveSamplersAsync(Data, id, doc, ct));
 
+        await LoadSettingsFieldsAsync(cancellationToken).ConfigureAwait(false);
+        await RefreshEditorsAsync(preferActiveConnection: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    protected override async Task OnExternalDataChangedAsync(DataChangeKind kind, CancellationToken cancellationToken)
+    {
+        if ((kind & (DataChangeKind.Settings | DataChangeKind.Cards)) != 0)
+            await LoadSettingsFieldsAsync(cancellationToken).ConfigureAwait(false);
+
+        if ((kind & (DataChangeKind.Settings | DataChangeKind.Presets)) != 0)
+            await RefreshEditorsAsync(preferActiveConnection: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RefreshEditorsAsync(bool preferActiveConnection, CancellationToken cancellationToken)
+    {
         ActiveProfile? profile = await Profiles.LoadActiveAsync(Data, cancellationToken).ConfigureAwait(false);
 
-        Connection.Choose(profile?.ConnectionId ?? Connection.Id);
+        Connection.Choose(preferActiveConnection ? profile?.ConnectionId ?? Connection.Id : Connection.Id ?? profile?.ConnectionId);
         await Connection.ShowAsync(cancellationToken).ConfigureAwait(false);
+        await SyncEditedConnectionModelsAsync(refresh: false, cancellationToken).ConfigureAwait(false);
 
         if (Connection.Visibility == UIVisibility.Visible)
         {
@@ -205,13 +245,44 @@ internal sealed partial class SettingsController : ShellController
             await Prompt.ShowAsync(cancellationToken).ConfigureAwait(false);
             await Samplers.ShowAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        await LoadSettingsFieldsAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>A new connection names the documents the other editors show.</summary>
     private ConnectionProfile NewConnection()
         => new() { Address = new Uri("http://localhost:5001/"), Instruct = Format.Id, SystemPrompt = SystemPrompt.Id, Prompt = Prompt.Id, Samplers = Samplers.Id };
+
+    private async Task SyncEditedConnectionModelsAsync(bool refresh, CancellationToken cancellationToken)
+    {
+        if (Connection.Visibility != UIVisibility.Visible || Connection.Id is not string id || await Data.Connections.ReadAsync(id, cancellationToken).ConfigureAwait(false) is not ConnectionProfile current)
+        {
+            _shownConnectionModel = null;
+            ConnectionModelOptions.Clear();
+            return;
+        }
+
+        _shownConnectionModel = current.Model;
+
+        if (!BackendCapabilities.Of(current.Backend).RequiresModel)
+        {
+            ConnectionModelOptions.Clear();
+            return;
+        }
+
+        IReadOnlyList<BackendModel> models = [];
+
+        if (current.Address is not null)
+        {
+            try
+            {
+                models = await Clients.ListModelsAsync(current, refresh, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        FillModels(ConnectionModelOptions, models, current.Model);
+    }
 
     private async Task SyncConnectionPresetsAsync(CancellationToken cancellationToken)
     {
@@ -253,7 +324,10 @@ internal sealed partial class SettingsController : ShellController
         await EditorOf(kind).ShowAsync(cancellationToken).ConfigureAwait(false);
 
         if (kind == ConnectionKind)
+        {
+            await SyncEditedConnectionModelsAsync(refresh: false, cancellationToken).ConfigureAwait(false);
             await SyncConnectionPresetsAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>The editor of a kind by the name the page's buttons carry.</summary>
@@ -272,15 +346,44 @@ internal sealed partial class SettingsController : ShellController
     [UICommand]
     public async Task SaveAsync(string kind, CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
+        if (kind == ConnectionKind)
+            SyncDraftThinkingFromModel();
+
         await EditorOf(kind).SaveAsync(cancellationToken).ConfigureAwait(false);
 
         // The panel shows the same documents: its lists — a renamed one — and the active profile follow the change.
         await LoadGenerationAsync(cancellationToken).ConfigureAwait(false);
 
         if (kind == ConnectionKind)
+        {
+            await SyncEditedConnectionModelsAsync(refresh: false, cancellationToken).ConfigureAwait(false);
             await SyncConnectionPresetsAsync(cancellationToken).ConfigureAwait(false);
+        }
         else if (Connection.Visibility == UIVisibility.Visible)
+        {
             await Connection.ShowAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void SyncDraftThinkingFromModel()
+    {
+        var draftModel = Connection.Draft.Model.Trim();
+        var nextModel = draftModel.Length == 0 ? null : draftModel;
+
+        if (string.Equals(nextModel, _shownConnectionModel, StringComparison.Ordinal))
+            return;
+
+        _shownConnectionModel = nextModel;
+
+        if (nextModel is null || Connection.Id is null)
+            return;
+
+        ConnectionProfile preview = Connection.Draft.Apply(new ConnectionProfile());
+
+        if (Clients.FindCachedModel(preview) is BackendModel known)
+            Connection.Draft.SupportsThinking = known.SupportsThinking;
     }
 
     /// <summary>Saves the edited connection and checks whether its server answers.</summary>
@@ -289,15 +392,25 @@ internal sealed partial class SettingsController : ShellController
     {
         await SaveAsync(ConnectionKind, cancellationToken).ConfigureAwait(false);
 
-        return Uri.TryCreate(Connection.Draft.Address.Trim(), UriKind.Absolute, out Uri? address) && address.Scheme is "http" or "https"
-            ? await ProbeConnectionAsync(address, updateModelLine: Connection.Id == ConnectionId, cancellationToken).ConfigureAwait(false)
-            : Notify("chatai.backend.unreachable", UIColorStyle.Danger);
+        if (Connection.Id is not string id || await Data.Connections.ReadAsync(id, cancellationToken).ConfigureAwait(false) is not ConnectionProfile saved || saved.Address is null)
+            return Notify("chatai.backend.unreachable", UIColorStyle.Danger);
+
+        UICommandResult result = await ProbeConnectionAsync(saved, updateModelLine: id == ConnectionId, refreshCatalog: true, cancellationToken).ConfigureAwait(false);
+        await SyncEditedConnectionModelsAsync(refresh: false, cancellationToken).ConfigureAwait(false);
+
+        return result;
     }
+
+    /// <summary>Refreshes the model list from the edited connection's server.</summary>
+    [UICommand]
+    public Task<UICommandResult> RefreshConnectionModelsAsync(CancellationToken cancellationToken)
+        => CheckEditedConnectionAsync(cancellationToken);
 
     /// <summary>Keeps whether the central chat column stands on a subtle surface of its own.</summary>
     [UICommand]
     public async Task SaveMessageBackgroundAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         ApplyChatSurface(MessageBackground);
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
 
@@ -308,13 +421,14 @@ internal sealed partial class SettingsController : ShellController
     [UICommand]
     public async Task SaveBackgroundDimAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var dim = Math.Clamp(BackgroundDim, 0, 1);
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
 
         await Data.WriteSettingsAsync(settings with { BackgroundDim = dim }, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Opens the name dialog to create a new document of a kind — the defaults, or a copy of the one shown.</summary>
+    /// <summary>Opens the name dialog to create a new document of a kind — the defaults, a preset, or a copy of the one shown.</summary>
     [UICommand]
     public UICommandResult CreateAsync(string kind, bool copy)
     {
@@ -323,6 +437,8 @@ internal sealed partial class SettingsController : ShellController
         _renaming = null;
         _creatingKind = kind;
         _creatingCopy = copy;
+        ConnectionPresetVisibility = kind == ConnectionKind && !copy ? UIVisibility.Visible : UIVisibility.Collapsed;
+        NewConnectionPreset = ConnectionPresets.ManualId;
         RenameDialogTitle = new UIPhrase(copy ? UIStandardAction.Duplicate.Title : UIStandardAction.New.Title);
         RenameDialogAction = new UIPhrase(copy ? UIStandardAction.Duplicate.Title : "chatai.card.create");
 
@@ -354,10 +470,13 @@ internal sealed partial class SettingsController : ShellController
     [UICommand]
     public async Task SaveBackgroundAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
+
         if (await TakePictureAsync(Background, cancellationToken).ConfigureAwait(false) is not var (content, contentType))
             return;
 
         await PictureFiles.WriteAsync(Data.Root, CardPictures.Background, content, contentType, cancellationToken).ConfigureAwait(false);
+        Data.NotifyChanged(DataChangeKind.Settings);
         Background.Show(Pictures.AppBackground());
     }
 
@@ -365,7 +484,9 @@ internal sealed partial class SettingsController : ShellController
     [UICommand]
     public void RemoveBackground()
     {
+        using IDisposable originScope = TrackWriteOrigin();
         PictureFiles.Delete(Data.Root, CardPictures.Background);
+        Data.NotifyChanged(DataChangeKind.Settings);
         Background.Show(Pictures.AppBackground());
     }
 
@@ -373,6 +494,7 @@ internal sealed partial class SettingsController : ShellController
     [UICommand]
     public async Task SaveAuthorsNoteAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
         AuthorsNotePlacement placement = new()
         {
@@ -393,6 +515,7 @@ internal sealed partial class SettingsController : ShellController
         _creatingKind = null;
         _creatingCopy = false;
         _renaming = kind;
+        ConnectionPresetVisibility = UIVisibility.Collapsed;
         RenameDialogTitle = new UIPhrase("chatai.settings.rename.title");
         RenameDialogAction = new UIPhrase("chatai.settings.rename");
         RenameName = name;
@@ -404,14 +527,26 @@ internal sealed partial class SettingsController : ShellController
     [UICommand]
     public async Task<UICommandResult> RenameAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var createKind = _creatingKind;
         var createCopy = _creatingCopy;
         var kind = _renaming;
         var name = RenameName.Trim();
+        var presetId = NewConnectionPreset;
 
         _creatingKind = null;
         _creatingCopy = false;
         _renaming = null;
+        ConnectionPresetVisibility = UIVisibility.Collapsed;
+
+        if (createKind == ConnectionKind && !createCopy)
+        {
+            await CreateConnectionFromPresetAsync(presetId, name, cancellationToken).ConfigureAwait(false);
+            await LoadGenerationAsync(cancellationToken).ConfigureAwait(false);
+            await ShowAsync(ConnectionKind, cancellationToken).ConfigureAwait(false);
+
+            return UICommandResult.Ok([new CloseDialogEffect(RenameDialogKey)]);
+        }
 
         if (createKind is not null)
         {
@@ -434,6 +569,39 @@ internal sealed partial class SettingsController : ShellController
         return UICommandResult.Ok([new CloseDialogEffect(RenameDialogKey)]);
     }
 
+    private async Task CreateConnectionFromPresetAsync(string presetId, string typedName, CancellationToken cancellationToken)
+    {
+        ConnectionPreset preset = ConnectionPresets.Find(presetId);
+        var chosenName = typedName.Length > 0
+            ? typedName
+            : preset.DefaultName ?? Context.Translate("chatai.settings.new-name") ?? "New";
+        string? defaultSecret = null;
+
+        if (preset.DefaultSecret is string candidate && Slug.IsValidId(candidate))
+        {
+            SecretInfo info = await SecretsStore.DescribeAsync(candidate, cancellationToken).ConfigureAwait(false);
+
+            if (info.IsSet)
+                defaultSecret = candidate;
+        }
+
+        ConnectionProfile created = new()
+        {
+            Name = chosenName,
+            Backend = preset.Backend,
+            Address = preset.Address,
+            Secret = defaultSecret,
+            ExtendedSamplers = preset.ExtendedSamplers,
+            Instruct = Format.Id,
+            SystemPrompt = SystemPrompt.Id,
+            Prompt = Prompt.Id,
+            Samplers = Samplers.Id
+        };
+
+        var newId = await Data.Connections.CreateAsync(created, cancellationToken).ConfigureAwait(false);
+        Connection.Choose(newId);
+    }
+
     /// <summary>Asks before a document is removed; a connection's presets are not removed with it.</summary>
     [UICommand]
     public UICommandResult AskDelete(string kind)
@@ -451,6 +619,7 @@ internal sealed partial class SettingsController : ShellController
     [UICommand]
     public async Task<UICommandResult> DeleteAsync(CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         var kind = _deleting;
 
         _deleting = null;

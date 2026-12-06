@@ -132,7 +132,7 @@ internal static class PictureFields
                 .SetVerticalScroll(UIScrollMode.Disabled)
                 .SetLayoutType(UIItemsLayoutType.Wrap)
                 .BindItems(items)
-                .FilterBy(searchId, IInputComponent.ValueProperty, nameof(GalleryItem.Tooltip))
+                .FilterBy<GalleryItem>(searchId, IInputComponent.ValueProperty, static x => x.Tooltip)
                 .SetSpacing(12)
                 .ConfigureDefaultEmptyTemplate(empty => empty.SetTitle(emptyTitle).SetTitleWrap(true))
                 .SetTemplate(CreateGalleryTile(replaceCommand, actionCommand))

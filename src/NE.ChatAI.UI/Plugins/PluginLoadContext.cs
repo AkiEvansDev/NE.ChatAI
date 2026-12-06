@@ -12,6 +12,7 @@ internal sealed class PluginLoadContext(string name, string pluginDirectory) : A
 {
     private readonly Lock _sync = new();
     private readonly Dictionary<string, (byte[] Assembly, byte[]? Symbols)> _packagedAssemblies = [with(StringComparer.OrdinalIgnoreCase)];
+    private readonly Dictionary<string, Assembly> _loadedSecondary = [with(StringComparer.OrdinalIgnoreCase)];
 
     public Assembly LoadEntryAssembly(string entryFileName)
     {
@@ -92,14 +93,17 @@ internal sealed class PluginLoadContext(string name, string pluginDirectory) : A
         {
         }
 
-        (byte[] Assembly, byte[]? Symbols) image;
-
         lock (_sync)
         {
-            if (!_packagedAssemblies.Remove(simpleName, out image))
-                return null;
-        }
+            if (_loadedSecondary.TryGetValue(simpleName, out Assembly? cached))
+                return cached;
 
-        return LoadImage(image);
+            if (!_packagedAssemblies.Remove(simpleName, out (byte[] Assembly, byte[]? Symbols) image))
+                return null;
+
+            Assembly loaded = LoadImage(image);
+            _loadedSecondary[simpleName] = loaded;
+            return loaded;
+        }
     }
 }

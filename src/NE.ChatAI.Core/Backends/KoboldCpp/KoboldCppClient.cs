@@ -9,14 +9,13 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using NE.ChatAI.Connections;
 
 namespace NE.ChatAI.Backends.KoboldCpp;
 
 /// <summary>Client for koboldcpp's HTTP API: model discovery, context length, token counting, SSE streaming and generation abort.</summary>
-public sealed class KoboldCppClient
+public sealed class KoboldCppClient : IChatBackend
 {
-    private const string EventDataPrefix = "data:";
-
     private static readonly TimeSpan ControlTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan TokenCountTimeout = TimeSpan.FromSeconds(16);
 
@@ -42,62 +41,86 @@ public sealed class KoboldCppClient
         _root = address.AbsoluteUri.EndsWith('/', StringComparison.Ordinal) ? address : new Uri(address.AbsoluteUri + "/");
     }
 
+    public BackendKind Kind => BackendKind.KoboldCpp;
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<BackendModel>> ListModelsAsync(CancellationToken cancellationToken)
+    {
+        var raw = (await GetModelAsync(cancellationToken).ConfigureAwait(false)).Trim();
+
+        if (raw.Length == 0)
+            return [];
+
+        var context = await GetContextLengthAsync(cancellationToken).ConfigureAwait(false);
+        var display = raw.StartsWith("koboldcpp/", StringComparison.Ordinal) ? raw["koboldcpp/".Length..] : raw;
+
+        return [new BackendModel(raw, display, context > 0 ? context : null)];
+    }
+
     /// <summary>The loaded model's name, as koboldcpp reports it (<c>koboldcpp/…</c>).</summary>
     public async Task<string> GetModelAsync(CancellationToken cancellationToken)
     {
-        ResultAnswer? answer = await RunBoundedAsync(
-            ControlTimeout,
-            ct => _http.GetFromJsonAsync<ResultAnswer>(Endpoint("api/v1/model"), Json, ct),
-            cancellationToken
-        ).ConfigureAwait(false);
+        ResultAnswer? answer = await GetJsonAsync<ResultAnswer>("api/v1/model", cancellationToken).ConfigureAwait(false);
 
         return answer?.Result ?? string.Empty;
     }
 
+    private Task<T?> GetJsonAsync<T>(string path, CancellationToken cancellationToken)
+        => SseReader.RunBoundedAsync(
+            ControlTimeout,
+            async ct =>
+            {
+                using HttpResponseMessage response = await _http.GetAsync(Endpoint(path), ct).ConfigureAwait(false);
+                await SseReader.EnsureSuccessAsync(response, ct).ConfigureAwait(false);
+
+                try
+                {
+                    return await response.Content.ReadFromJsonAsync<T>(Json, ct).ConfigureAwait(false);
+                }
+                catch (JsonException exception)
+                {
+                    throw new BackendException("The model server returned invalid JSON.", exception);
+                }
+            },
+            cancellationToken
+        );
+
     private Uri Endpoint(string path)
         => new(_root, path);
-
-    private static async Task<T> RunBoundedAsync<T>(TimeSpan timeout, Func<CancellationToken, Task<T>> callAsync, CancellationToken cancellationToken)
-    {
-        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        linked.CancelAfter(timeout);
-
-        try
-        {
-            return await callAsync(linked.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new HttpRequestException("The model server timed out.", exception);
-        }
-    }
 
     /// <summary>The context the server was started with, in tokens — not the one a client may ask for.</summary>
     public async Task<int> GetContextLengthAsync(CancellationToken cancellationToken)
     {
-        ValueAnswer? answer = await RunBoundedAsync(
-            ControlTimeout,
-            ct => _http.GetFromJsonAsync<ValueAnswer>(Endpoint("api/extra/true_max_context_length"), Json, ct),
-            cancellationToken
-        ).ConfigureAwait(false);
+        ValueAnswer? answer = await GetJsonAsync<ValueAnswer>("api/extra/true_max_context_length", cancellationToken).ConfigureAwait(false);
 
         return answer?.Value ?? 0;
     }
 
+    /// <inheritdoc />
+    Task<int> IChatBackend.GetContextLengthAsync(string? model, CancellationToken cancellationToken)
+        => GetContextLengthAsync(cancellationToken);
+
     /// <summary>How many tokens the model's own tokenizer makes of <paramref name="text"/>: an exact count.</summary>
     public Task<int> CountTokensAsync(string text, CancellationToken cancellationToken)
-        => RunBoundedAsync(
+        => SseReader.RunBoundedAsync(
             TokenCountTimeout,
             async ct =>
             {
                 using ByteArrayContent content = JsonBody(new { prompt = text });
                 using HttpResponseMessage response = await _http.PostAsync(Endpoint("api/extra/tokencount"), content, ct).ConfigureAwait(false);
 
-                _ = response.EnsureSuccessStatusCode();
+                await SseReader.EnsureSuccessAsync(response, ct).ConfigureAwait(false);
 
-                ValueAnswer? answer = await response.Content.ReadFromJsonAsync<ValueAnswer>(Json, ct).ConfigureAwait(false);
+                try
+                {
+                    ValueAnswer? answer = await response.Content.ReadFromJsonAsync<ValueAnswer>(Json, ct).ConfigureAwait(false);
 
-                return answer?.Value ?? 0;
+                    return answer?.Value ?? 0;
+                }
+                catch (JsonException exception)
+                {
+                    throw new BackendException("The model server returned invalid JSON.", exception);
+                }
             },
             cancellationToken
         );
@@ -111,6 +134,24 @@ public sealed class KoboldCppClient
         return content;
     }
 
+    /// <inheritdoc />
+    async IAsyncEnumerable<BackendDelta> IChatBackend.StreamAsync(BackendGenerateRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        KoboldGenerateRequest koboldRequest = KoboldGenerateRequest.From(
+            request.Prompt.Text,
+            request.Samplers,
+            request.ContextLength,
+            request.Seed,
+            request.StopSequences,
+            request.AbortKey ?? $"ne_{Guid.NewGuid():N}"
+        );
+
+        await foreach (var piece in StreamAsync(koboldRequest, cancellationToken).ConfigureAwait(false))
+            yield return new BackendDelta(Text: piece);
+    }
+
     /// <summary>Generates from <paramref name="request"/>, yielding the text as it comes; cancelling stops reading, <see cref="AbortAsync"/> stops the server.</summary>
     public async IAsyncEnumerable<string> StreamAsync(KoboldGenerateRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -119,25 +160,24 @@ public sealed class KoboldCppClient
         using HttpRequestMessage message = new(HttpMethod.Post, Endpoint("api/extra/generate/stream")) { Content = JsonBody(request) };
         using HttpResponseMessage response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
 
-        _ = response.EnsureSuccessStatusCode();
+        await SseReader.EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
 
         Stream body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
 
         await using (body.ConfigureAwait(false))
         {
-            using StreamReader reader = new(body);
-
-            while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is string line)
+            await foreach (var payload in SseReader.ReadPayloadsAsync(body, cancellationToken).ConfigureAwait(false))
             {
-                if (!line.StartsWith(EventDataPrefix, StringComparison.Ordinal))
-                    continue;
+                StreamEvent? streamEvent;
 
-                ReadOnlySpan<char> payload = line.AsSpan(EventDataPrefix.Length).Trim();
-
-                if (payload.IsEmpty)
-                    continue;
-
-                StreamEvent? streamEvent = JsonSerializer.Deserialize<StreamEvent>(payload, Json);
+                try
+                {
+                    streamEvent = JsonSerializer.Deserialize<StreamEvent>(payload, Json);
+                }
+                catch (JsonException exception)
+                {
+                    throw new BackendException("The model server sent invalid stream data.", exception);
+                }
 
                 if (streamEvent?.Token is { Length: > 0 } token)
                     yield return token;
@@ -148,16 +188,20 @@ public sealed class KoboldCppClient
         }
     }
 
+    /// <inheritdoc />
+    Task IChatBackend.AbortAsync(string abortKey, CancellationToken cancellationToken)
+        => AbortAsync(abortKey, cancellationToken);
+
     /// <summary>Stops the generation started under <paramref name="genKey"/>; what it made so far is the end of the stream.</summary>
     public Task AbortAsync(string genKey, CancellationToken cancellationToken)
-        => RunBoundedAsync(
+        => SseReader.RunBoundedAsync(
             ControlTimeout,
             async ct =>
             {
                 using ByteArrayContent content = JsonBody(new { genkey = genKey });
                 using HttpResponseMessage response = await _http.PostAsync(Endpoint("api/extra/abort"), content, ct).ConfigureAwait(false);
 
-                _ = response.EnsureSuccessStatusCode();
+                await SseReader.EnsureSuccessAsync(response, ct).ConfigureAwait(false);
                 return true;
             },
             cancellationToken

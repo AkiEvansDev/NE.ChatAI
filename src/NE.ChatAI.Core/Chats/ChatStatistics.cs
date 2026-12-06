@@ -355,29 +355,25 @@ public static class ChatStatistics
 
         var at = ChatEditing.IndexOf(chat.Messages, messageId);
 
-        if (at < 0)
-            return null;
+        return at < 0 ? null : ForVariant(chat.Messages[at].Current, chat.Generations);
+    }
 
-        MessageVariant variant = chat.Messages[at].Current;
+    /// <summary>Aggregates <paramref name="variant"/>'s primary generation and continuations from <paramref name="generations"/> without allocating a lookup map.</summary>
+    public static MessageGenerationSummary? ForVariant(MessageVariant variant, IReadOnlyList<GenerationRecord> generations)
+    {
+        ArgumentNullException.ThrowIfNull(variant);
+        ArgumentNullException.ThrowIfNull(generations);
 
-        if (variant.Generation is not string primaryId)
-            return null;
-
-        Dictionary<string, GenerationRecord> byId = new(chat.Generations.Count, StringComparer.Ordinal);
-
-        foreach (GenerationRecord record in chat.Generations)
-            byId[record.Id] = record;
-
-        if (!byId.TryGetValue(primaryId, out GenerationRecord? primary))
+        if (variant.Generation is not string primaryId || FindGenerationById(generations, primaryId) is not GenerationRecord primary)
             return null;
 
         List<GenerationRecord> continuations = [];
 
         if (variant.Continuations is { Count: > 0 } ids)
         {
-            foreach (var id in ids)
+            for (var i = 0; i < ids.Count; i++)
             {
-                if (byId.TryGetValue(id, out GenerationRecord? continuation))
+                if (FindGenerationById(generations, ids[i]) is GenerationRecord continuation)
                     continuations.Add(continuation);
             }
         }
@@ -437,6 +433,17 @@ public static class ChatStatistics
             Connection = primary.Connection,
             Samplers = primary.Samplers
         };
+    }
+
+    private static GenerationRecord? FindGenerationById(IReadOnlyList<GenerationRecord> generations, string id)
+    {
+        for (var i = generations.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(generations[i].Id, id, StringComparison.Ordinal))
+                return generations[i];
+        }
+
+        return null;
     }
 
     /// <summary>The non-zero parts of a context window, in prompt order, followed by any extra keys and the reply.</summary>

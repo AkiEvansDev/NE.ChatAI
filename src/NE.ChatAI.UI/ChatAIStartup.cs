@@ -43,25 +43,31 @@ internal sealed class ChatAIStartup : UIStartupBase
         _ = services.AddDataProtection().SetApplicationName("NE.ChatAI");
         _ = services.AddSingleton(static provider =>
         {
-            IConfiguration configuration = provider.GetRequiredService<IConfiguration>();
+            IConfiguration? configuration = provider.GetService<IConfiguration>();
 
             return new SecretStore(
                 Path.Combine(provider.GetRequiredService<DataFolder>().Root, "secrets.json"),
                 provider.GetRequiredService<IDataProtectionProvider>(),
-                name => configuration[$"{ChatAIOptions.Section}:Secrets:{name}"],
-                () => ConfiguredSecretNames(configuration)
+                name => configuration?[$"{ChatAIOptions.Section}:Secrets:{name}"],
+                () => configuration is null ? [] : ConfiguredSecretNames(configuration)
             );
         });
 
         // A reply streams for as long as the model writes it; the generation's own cancellation ends it, not a client timeout.
-        // koboldcpp is an HTTP/1.0 server that closes after each answer, and unreachable probes are handled by the controller.
-        _ = services.AddHttpClient(KoboldCppClients.HttpClientName, static http =>
+        // koboldcpp is an HTTP/1.0 server that closes after each answer; OpenAI-compatible providers keep HTTP/2 and TLS pooled.
+        _ = services.AddHttpClient(ModelClients.KoboldHttpClientName, static http =>
             {
                 http.Timeout = Timeout.InfiniteTimeSpan;
                 http.DefaultRequestHeaders.ConnectionClose = true;
             })
             .RemoveAllLoggers();
-        _ = services.AddSingleton<KoboldCppClients>();
+        _ = services.AddHttpClient(ModelClients.OpenAIHttpClientName, static http =>
+            {
+                http.Timeout = Timeout.InfiniteTimeSpan;
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("NE.ChatAI/1.0");
+            })
+            .RemoveAllLoggers();
+        _ = services.AddSingleton<ModelClients>();
 
         _ = services.AddHttpClient(PluginManager.HttpClientName, static http =>
             {
@@ -75,6 +81,8 @@ internal sealed class ChatAIStartup : UIStartupBase
 
         _ = services.AddSingleton(TimeProvider.System);
         _ = services.AddSingleton<ChatLibrary>();
+        _ = services.AddSingleton<ChatActivity>();
+        _ = services.AddScoped<ControllerOrigin>();
         _ = services.AddSingleton<PictureContent>();
         _ = services.AddSingleton<IUIContentProvider>(static provider => provider.GetRequiredService<PictureContent>());
         _ = services.AddSingleton<PinAttemptThrottle>();
@@ -152,6 +160,7 @@ internal sealed class ChatAIStartup : UIStartupBase
         );
 
         _ = application.ConfigureFiles(static files => files.MaxFileSize = SettingsController.MaxImportBytes);
+        _ = application.AddCommandFilter(new DataOriginCommandFilter());
 
         // Kept inside the data folder so launcher updates that replace app/ preserve past logs.
         _ = application.ConfigureLogging(logging => logging.UseFile(

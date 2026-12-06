@@ -5,7 +5,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
-using NE.ChatAI.Backends.KoboldCpp;
+using NE.ChatAI.Backends;
 using NE.ChatAI.Characters;
 using NE.ChatAI.Chats;
 using NE.ChatAI.Connections;
@@ -59,6 +59,7 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
     private readonly List<GenerationRecord> _generations = [];
     private readonly List<ChatRecord> _stagedRecords = [];
     private readonly List<ChatVisual> _stagedVisuals = [];
+    private readonly List<string> _writtenChatMediaIds = [];
     private UINodeNetwork? _network;
     private Task<(int CurrentTokens, int PreviousTokens, int ContextLength)>? _measureTask;
     private bool? _chancePassed;
@@ -69,7 +70,7 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
 
     public required DataFolder Data { get; init; }
 
-    public required KoboldCppClients Clients { get; init; }
+    public required ModelClients Clients { get; init; }
 
     public ActiveProfile? ActiveProfile { get; init; }
 
@@ -190,6 +191,9 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
         if (CommitToChat && ChatId is string chatId && Slug.IsValidId(chatId))
         {
             GalleryImage stored = await GalleryPictures.WriteChatMediaAsync(Data, chatId, preferredName, content, contentType, cancellationToken).ConfigureAwait(false);
+
+            lock (_sync)
+                _writtenChatMediaIds.Add(stored.Id);
 
             return pictures?.ChatMediaOf(chatId, stored.Id) ?? stored.Key;
         }
@@ -448,37 +452,48 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
             return new ScenarioDelta([.. _stagedRecords], [.. _generations], _stagedDraft, _stagedDraftGenerationId, _stagedDraftContinued, _stagedVisuals.Count == 0 ? null : [.. _stagedVisuals]);
     }
 
-    public DraftWriteMode? ResolveDraftWriteMode(string modelNodeId)
+    public void CleanupUncommittedMedia(bool committed)
     {
-        for (var i = 0; i < Document.Edges.Length; i++)
-        {
-            UINodeEdge edge = Document.Edges[i];
+        if (ChatId is not string chatId || !Slug.IsValidId(chatId))
+            return;
 
-            if (string.Equals(edge.FromNode, modelNodeId, StringComparison.Ordinal)
-                && string.Equals(edge.FromPin, nameof(ModelCallNode.Text), StringComparison.Ordinal)
-                && string.Equals(edge.ToPin, nameof(WriteDraftNode.Text), StringComparison.Ordinal)
-                && ScenarioDependencies.FindEnabledNode(Document, edge.ToNode) is UINode target
-                && string.Equals(target.Type, WriteDraftNode.NodeKey, StringComparison.Ordinal))
-            {
-                return ReadDraftWriteMode(target);
-            }
+        string[] written;
+        HashSet<string>? kept = null;
+
+        lock (_sync)
+        {
+            if (_writtenChatMediaIds.Count == 0)
+                return;
+
+            written = [.. _writtenChatMediaIds];
+
+            if (committed && _stagedVisuals.Count > 0)
+                kept = GalleryPictures.CollectReferencedChatMediaIds(_stagedVisuals, chatId);
         }
 
-        return null;
+        for (var i = 0; i < written.Length; i++)
+        {
+            if (kept is null || !kept.Contains(written[i]))
+                GalleryPictures.DeleteChatMediaImage(Data, chatId, written[i]);
+        }
     }
 
-    internal static DraftWriteMode ReadDraftWriteMode(UINode node)
-        => ScenarioDependencies.ReadEnum(node, nameof(WriteDraftNode.Mode), DraftWriteMode.Replace);
-
-    public string? ResolveStreamingAnchor(string modelNodeId)
+    public bool SkipIfReplacementSliceEmpty(UINodeRunContext context)
     {
-        if (Chat.Messages.Count == 0)
-            return null;
+        if (!TargetsOnlyEmptyReplacement(context.NodeId))
+            return false;
 
+        MarkSkipped(context.NodeId);
+        context.Log("Skipped: replacement slice has no messages.");
+        return true;
+    }
+
+    private bool TargetsOnlyEmptyReplacement(string modelNodeId)
+    {
         HashSet<string> visited = [with(StringComparer.Ordinal), modelNodeId];
         Queue<string> pending = new();
         pending.Enqueue(modelNodeId);
-        var feedsDraft = false;
+        var sawReplace = false;
 
         while (pending.Count > 0)
         {
@@ -496,24 +511,164 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
                 if (target is null)
                     continue;
 
-                if (string.Equals(target.Type, ReplaceRecordNode.NodeKey, StringComparison.Ordinal) || string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal) || string.Equals(target.Type, SetVisualNode.NodeKey, StringComparison.Ordinal))
+                if (string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal)
+                    || string.Equals(target.Type, WriteDraftNode.NodeKey, StringComparison.Ordinal)
+                    || string.Equals(target.Type, SetVisualNode.NodeKey, StringComparison.Ordinal))
                 {
-                    if (FindSliceAnchorForWriter(target.Id) is string sliceEnd)
-                        return sliceEnd;
-
-                    if (string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal) || string.Equals(target.Type, SetVisualNode.NodeKey, StringComparison.Ordinal))
-                        return Chat.Messages[^1].Id;
+                    return false;
                 }
 
-                if (string.Equals(target.Type, WriteDraftNode.NodeKey, StringComparison.Ordinal))
-                    feedsDraft = true;
+                if (string.Equals(target.Type, ReplaceRecordNode.NodeKey, StringComparison.Ordinal))
+                {
+                    sawReplace = true;
+
+                    if (!HasEmptyWiredSlice(target.Id))
+                        return false;
+                }
 
                 if (visited.Add(target.Id))
                     pending.Enqueue(target.Id);
             }
         }
 
-        return feedsDraft ? null : Chat.Messages[^1].Id;
+        return sawReplace;
+    }
+
+    private bool HasEmptyWiredSlice(string writerNodeId)
+    {
+        lock (_sync)
+        {
+            var hasWiredSlice = false;
+
+            for (var i = 0; i < Document.Edges.Length; i++)
+            {
+                UINodeEdge edge = Document.Edges[i];
+
+                if (!string.Equals(edge.ToNode, writerNodeId, StringComparison.Ordinal)
+                    || !string.Equals(edge.ToPin, nameof(ReplaceRecordNode.Slice), StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                hasWiredSlice = true;
+
+                if (!_slicesByNode.TryGetValue(edge.FromNode, out MessageSlice? slice) || slice.FirstMessageId is not null)
+                    return false;
+            }
+
+            return hasWiredSlice;
+        }
+    }
+
+    public (DraftWriteMode? Mode, bool Direct) ResolveDraftTarget(string modelNodeId)
+    {
+        for (var i = 0; i < Document.Edges.Length; i++)
+        {
+            UINodeEdge edge = Document.Edges[i];
+
+            if (string.Equals(edge.FromNode, modelNodeId, StringComparison.Ordinal)
+                && string.Equals(edge.FromPin, nameof(ModelCallNode.Text), StringComparison.Ordinal)
+                && string.Equals(edge.ToPin, nameof(WriteDraftNode.Text), StringComparison.Ordinal)
+                && ScenarioDependencies.FindEnabledNode(Document, edge.ToNode) is UINode directTarget
+                && string.Equals(directTarget.Type, WriteDraftNode.NodeKey, StringComparison.Ordinal))
+            {
+                return (ReadDraftWriteMode(directTarget), true);
+            }
+        }
+
+        HashSet<string> visited = [with(StringComparer.Ordinal), modelNodeId];
+        Queue<string> pending = new();
+        pending.Enqueue(modelNodeId);
+
+        while (pending.Count > 0)
+        {
+            var currentId = pending.Dequeue();
+
+            for (var i = 0; i < Document.Edges.Length; i++)
+            {
+                UINodeEdge edge = Document.Edges[i];
+
+                if (!string.Equals(edge.FromNode, currentId, StringComparison.Ordinal))
+                    continue;
+
+                UINode? target = ScenarioDependencies.FindEnabledNode(Document, edge.ToNode);
+
+                if (target is null)
+                    continue;
+
+                if (string.Equals(target.Type, WriteDraftNode.NodeKey, StringComparison.Ordinal))
+                    return (ReadDraftWriteMode(target), false);
+
+                if (visited.Add(target.Id))
+                    pending.Enqueue(target.Id);
+            }
+        }
+
+        return (null, false);
+    }
+
+    public bool HasDirectModelInput(string writerNodeId)
+    {
+        for (var i = 0; i < Document.Edges.Length; i++)
+        {
+            UINodeEdge edge = Document.Edges[i];
+
+            if (string.Equals(edge.ToNode, writerNodeId, StringComparison.Ordinal)
+                && string.Equals(edge.ToPin, nameof(WriteDraftNode.Text), StringComparison.Ordinal)
+                && string.Equals(edge.FromPin, nameof(ModelCallNode.Text), StringComparison.Ordinal)
+                && ScenarioDependencies.FindEnabledNode(Document, edge.FromNode) is UINode source
+                && string.Equals(source.Type, ModelCallNode.NodeKey, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static DraftWriteMode ReadDraftWriteMode(UINode node)
+        => ScenarioDependencies.ReadEnum(node, nameof(WriteDraftNode.Mode), DraftWriteMode.Replace);
+
+    public string? ResolveStreamingAnchor(string modelNodeId)
+    {
+        if (Chat.Messages.Count == 0)
+            return null;
+
+        HashSet<string> visited = [with(StringComparer.Ordinal), modelNodeId];
+        Queue<string> pending = new();
+        pending.Enqueue(modelNodeId);
+
+        while (pending.Count > 0)
+        {
+            var currentId = pending.Dequeue();
+
+            for (var i = 0; i < Document.Edges.Length; i++)
+            {
+                UINodeEdge edge = Document.Edges[i];
+
+                if (!string.Equals(edge.FromNode, currentId, StringComparison.Ordinal))
+                    continue;
+
+                UINode? target = ScenarioDependencies.FindEnabledNode(Document, edge.ToNode);
+
+                if (target is null)
+                    continue;
+
+                if (string.Equals(target.Type, ReplaceRecordNode.NodeKey, StringComparison.Ordinal) || string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal))
+                {
+                    if (FindSliceAnchorForWriter(target.Id) is string sliceEnd)
+                        return sliceEnd;
+
+                    if (string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal))
+                        return Chat.Messages[^1].Id;
+                }
+
+                if (visited.Add(target.Id))
+                    pending.Enqueue(target.Id);
+            }
+        }
+
+        return null;
     }
 
     private string? FindSliceAnchorForWriter(string writerNodeId)
@@ -658,21 +813,26 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
         if (ActiveProfile is not ActiveProfile profile)
             return (0, 0, 0);
 
-        using IDisposable? serverSlot = profile.Connection.Address is Uri slotAddress
-            ? await Clients.AcquireSlotAsync(slotAddress, cancellationToken).ConfigureAwait(false)
-            : null;
-        KoboldCppClient? kobold = null;
+        using IDisposable serverSlot = await Clients.AcquireSlotAsync(profile.Connection, cancellationToken).ConfigureAwait(false);
+        IChatBackend? backend = null;
         string? model = null;
         int contextLength;
 
-        if (profile.Connection.Address is Uri address)
+        if (profile.Connection.Address is not null)
         {
-            kobold = Clients.For(address);
-            ResolvedContext resolved = await ContextLengths.ResolveAsync(profile.Connection, kobold, cancellationToken).ConfigureAwait(false);
-            contextLength = resolved.Length;
+            try
+            {
+                backend = await Clients.ForAsync(profile.Connection, cancellationToken).ConfigureAwait(false);
+                ResolvedContext resolved = await Clients.ResolveContextAsync(profile.Connection, backend, cancellationToken).ConfigureAwait(false);
+                contextLength = resolved.Length;
 
-            if (!resolved.ServerAway)
-                model = await KoboldCppClients.TryGetModelNameAsync(kobold, cancellationToken).ConfigureAwait(false);
+                if (!resolved.ServerAway)
+                    model = await Clients.ResolveModelNameAsync(profile.Connection, backend, cancellationToken).ConfigureAwait(false);
+            }
+            catch (HttpRequestException)
+            {
+                contextLength = Math.Max(0, profile.Connection.ContextLength.Value);
+            }
         }
         else
         {
@@ -683,10 +843,10 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
             return (0, 0, 0);
 
         Chat? previousChat = PreTurnChat ?? DerivePreviousTurnChat(Chat);
-        var currentTokens = await CountChatPromptTokensAsync(profile, Chat, contextLength, kobold, model, cancellationToken).ConfigureAwait(false);
+        var currentTokens = await CountChatPromptTokensAsync(profile, Chat, contextLength, backend, model, cancellationToken).ConfigureAwait(false);
         var previousTokens = previousChat is null
             ? 0
-            : await CountChatPromptTokensAsync(profile, previousChat, contextLength, kobold, model, cancellationToken).ConfigureAwait(false);
+            : await CountChatPromptTokensAsync(profile, previousChat, contextLength, backend, model, cancellationToken).ConfigureAwait(false);
 
         return (currentTokens, previousTokens, contextLength);
     }
@@ -700,13 +860,16 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
 
         var trimFrom = count - 1;
 
-        if (chat.Messages[trimFrom].Role == MessageRole.Character && trimFrom > 0 && chat.Messages[trimFrom - 1].Role == MessageRole.User)
-            trimFrom--;
+        if (chat.Messages[trimFrom].Role == MessageRole.Character)
+        {
+            while (trimFrom > 0 && chat.Messages[trimFrom - 1].Role is MessageRole.User or MessageRole.System)
+                trimFrom--;
+        }
 
         return ChatEditing.DeleteFrom(chat, chat.Messages[trimFrom].Id);
     }
 
-    private async Task<int> CountChatPromptTokensAsync(ActiveProfile profile, Chat chat, int contextLength, KoboldCppClient? kobold, string? model, CancellationToken cancellationToken)
+    private async Task<int> CountChatPromptTokensAsync(ActiveProfile profile, Chat chat, int contextLength, IChatBackend? backend, string? model, CancellationToken cancellationToken)
     {
         IReadOnlyList<PromptMessage> projectedHistory = ChatRecords.ProjectHistory(chat.Messages, chat.Records);
         PromptSpec spec = new()
@@ -717,13 +880,13 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
             CharacterName = CharacterName,
             UserName = UserName,
             Persona = Persona,
-            Lore = WorldInfo.ArticlesOf(World, projectedHistory),
+            Lore = WorldInfo.ArticlesOf(World, projectedHistory, null, CharacterName, UserName),
             AuthorsNotes = [Settings.AuthorsNote, Character?.AuthorsNote, chat.AuthorsNote],
             NotePlacement = Settings.AuthorsNotePlacement,
             History = projectedHistory
         };
 
-        BuiltPrompt built = await Clients.BuildPromptWithFallbackAsync(spec, profile.Format, contextLength, profile.Samplers.ReplyLength, profile.Connection.Address, kobold, model, cancellationToken).ConfigureAwait(false);
+        BuiltPrompt built = await Clients.BuildPromptWithFallbackAsync(spec, profile.Connection, profile.EffectiveFormat, contextLength, profile.Samplers.ReplyLength, backend, model, cancellationToken).ConfigureAwait(false);
 
         return built.Tokens;
     }

@@ -36,14 +36,76 @@ public sealed class ApproximateTokenCounter : ITokenCounter
 
         return (int)Math.Ceiling(tokens);
     }
+
+    /// <summary>Apportions <paramref name="estimatedBlocks"/> via largest-remainder rounding so their sum equals <paramref name="exactPromptTokens"/>.</summary>
+    public static IReadOnlyDictionary<string, int> ScaleBlocks(IReadOnlyDictionary<string, int> estimatedBlocks, int exactPromptTokens)
+    {
+        ArgumentNullException.ThrowIfNull(estimatedBlocks);
+
+        if (exactPromptTokens <= 0)
+            return new Dictionary<string, int>(StringComparer.Ordinal);
+
+        var estimatedSum = 0;
+        var positiveCount = 0;
+
+        foreach (KeyValuePair<string, int> pair in estimatedBlocks)
+        {
+            if (pair.Value > 0)
+            {
+                estimatedSum += pair.Value;
+                positiveCount++;
+            }
+        }
+
+        if (estimatedSum <= 0 || positiveCount == 0)
+            return new Dictionary<string, int>(StringComparer.Ordinal) { [PromptBlocks.Story] = exactPromptTokens };
+
+        (string Key, int Floor, double Fraction)[] shares = new (string Key, int Floor, double Fraction)[positiveCount];
+        var index = 0;
+        var assigned = 0;
+
+        foreach (KeyValuePair<string, int> pair in estimatedBlocks)
+        {
+            if (pair.Value <= 0)
+                continue;
+
+            var exact = (double)pair.Value * exactPromptTokens / estimatedSum;
+            var floor = (int)Math.Floor(exact);
+            shares[index++] = (pair.Key, floor, exact - floor);
+            assigned += floor;
+        }
+
+        var remainder = exactPromptTokens - assigned;
+
+        if (remainder > 0)
+        {
+            Array.Sort(shares, static (left, right) => right.Fraction.CompareTo(left.Fraction));
+
+            for (var i = 0; i < remainder && i < shares.Length; i++)
+                shares[i] = (shares[i].Key, shares[i].Floor + 1, shares[i].Fraction);
+        }
+
+        Dictionary<string, int> scaled = new(shares.Length, StringComparer.Ordinal);
+
+        for (var i = 0; i < shares.Length; i++)
+        {
+            if (shares[i].Floor > 0)
+                scaled[shares[i].Key] = shares[i].Floor;
+        }
+
+        return scaled;
+    }
 }
 
 /// <summary>Bounded in-memory cache of exact token counts keyed by text for the currently loaded model.</summary>
 public sealed class TokenCache
 {
     private const int MaxEntries = 20_000;
+    private const int EvictBatch = 4_000;
+    private const int MaxCachedTextLength = 8_192;
 
     private readonly Dictionary<string, int> _counts = [with(StringComparer.Ordinal)];
+    private readonly Queue<string> _order = new();
     private readonly Lock _gate = new();
     private string? _model;
 
@@ -56,7 +118,10 @@ public sealed class TokenCache
         lock (_gate)
         {
             if (_model is not null && !string.Equals(_model, model, StringComparison.Ordinal))
+            {
                 _counts.Clear();
+                _order.Clear();
+            }
 
             _model = model;
         }
@@ -64,18 +129,37 @@ public sealed class TokenCache
 
     public bool TryGet(string text, out int tokens)
     {
+        if (text.Length > MaxCachedTextLength)
+        {
+            tokens = 0;
+            return false;
+        }
+
         lock (_gate)
             return _counts.TryGetValue(text, out tokens);
     }
 
     public void Add(string text, int tokens)
     {
+        if (text.Length > MaxCachedTextLength)
+            return;
+
         lock (_gate)
         {
+            if (_counts.ContainsKey(text))
+            {
+                _counts[text] = tokens;
+                return;
+            }
+
             if (_counts.Count >= MaxEntries)
-                _counts.Clear();
+            {
+                for (var i = 0; i < EvictBatch && _order.TryDequeue(out var oldest); i++)
+                    _ = _counts.Remove(oldest);
+            }
 
             _counts[text] = tokens;
+            _order.Enqueue(text);
         }
     }
 }

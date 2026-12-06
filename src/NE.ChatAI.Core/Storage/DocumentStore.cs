@@ -48,20 +48,28 @@ public sealed class DocumentStore<T> where T : NamedDocument
 
     private readonly string _directory;
     private readonly string? _fileName;
+    private readonly int _maxCachedEntries;
+    private readonly Action<string?>? _onChanged;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _writes = new(StringComparer.Ordinal);
     private readonly Lock _cacheLock = new();
     private readonly Lock _idReservationLock = new();
     private readonly Dictionary<string, CachedDocument> _cache = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, long> _itemEpochs = [with(StringComparer.Ordinal)];
+    private readonly Queue<string> _cacheOrder = new();
     private readonly HashSet<string> _reservedIds = [with(StringComparer.Ordinal)];
     private long _writeGeneration;
+    private long _clearEpoch;
 
     /// <summary>Creates a store rooted at <paramref name="directory"/>, keeping one file or one subfolder per document.</summary>
-    public DocumentStore(string directory, string? fileName = null)
+    public DocumentStore(string directory, string? fileName = null, int maxCachedEntries = int.MaxValue, Action<string?>? onChanged = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(directory);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCachedEntries);
 
         _directory = directory;
         _fileName = fileName;
+        _maxCachedEntries = maxCachedEntries;
+        _onChanged = onChanged;
     }
 
     /// <summary>Lists all readable documents sorted by display name alongside any unreadable document ids.</summary>
@@ -90,6 +98,19 @@ public sealed class DocumentStore<T> where T : NamedDocument
         items.Sort(static (left, right) => CultureInfo.CurrentCulture.CompareInfo.Compare(left.Document.Name, right.Document.Name, CompareOptions.IgnoreCase));
 
         return new DocumentListing<T>(items, unreadable);
+    }
+
+    internal IEnumerable<string> ListIds()
+        => Directory.Exists(_directory) ? EnumerateIds() : [];
+
+    internal string FilePathOf(string id)
+        => PathOf(id);
+
+    /// <summary>Returns the current cache/write epoch pair for <paramref name="id"/>.</summary>
+    public (long ClearEpoch, long ItemEpoch) EpochOf(string id)
+    {
+        lock (_cacheLock)
+            return (_clearEpoch, _itemEpochs.GetValueOrDefault(id));
     }
 
     private IEnumerable<string> EnumerateIds()
@@ -165,7 +186,17 @@ public sealed class DocumentStore<T> where T : NamedDocument
         lock (_cacheLock)
         {
             if (_writeGeneration == generation && content.LongLength == length)
+            {
+                if (!_cache.ContainsKey(id))
+                {
+                    while (_cache.Count >= _maxCachedEntries && _cacheOrder.TryDequeue(out var evicted))
+                        _ = _cache.Remove(evicted);
+
+                    _cacheOrder.Enqueue(id);
+                }
+
                 _cache[id] = new CachedDocument(lastWriteTicks, length, document);
+            }
         }
 
         return document;
@@ -256,13 +287,19 @@ public sealed class DocumentStore<T> where T : NamedDocument
             {
                 _ = Interlocked.Increment(ref _writeGeneration);
                 _ = _cache.Remove(id);
+                _itemEpochs[id] = _itemEpochs.GetValueOrDefault(id) + 1;
             }
         }
         finally
         {
             _ = gate.Release();
         }
+
+        NotifyChanged(id);
     }
+
+    internal void NotifyChanged(string? id = null)
+        => _onChanged?.Invoke(id);
 
     /// <summary>Writes <paramref name="document"/> and renames its file or folder when its slug changes, answering the resulting id.</summary>
     public async Task<string> WriteRenamedAsync(string id, T document, CancellationToken cancellationToken)
@@ -279,10 +316,14 @@ public sealed class DocumentStore<T> where T : NamedDocument
 
         var targetId = ReserveTargetId(preferredId, document.Name);
         SemaphoreSlim oldGate = _writes.GetOrAdd(id, static _ => new SemaphoreSlim(1, 1));
-        await oldGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var gateHeld = false;
+        var movedFolder = false;
 
         try
         {
+            await oldGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            gateHeld = true;
+
             if (_fileName is null)
             {
                 await WriteAsync(targetId, document, cancellationToken).ConfigureAwait(false);
@@ -302,6 +343,7 @@ public sealed class DocumentStore<T> where T : NamedDocument
                     _ = Interlocked.Increment(ref _writeGeneration);
                     await AtomicFile.WriteAsync(PathOf(id), content, cancellationToken).ConfigureAwait(false);
                     Directory.Move(oldFolder, newFolder);
+                    movedFolder = true;
                 }
                 else
                 {
@@ -311,16 +353,27 @@ public sealed class DocumentStore<T> where T : NamedDocument
         }
         finally
         {
-            lock (_cacheLock)
+            if (gateHeld)
             {
-                _ = Interlocked.Increment(ref _writeGeneration);
-                _ = _cache.Remove(id);
-                _ = _cache.Remove(targetId);
+                lock (_cacheLock)
+                {
+                    _ = Interlocked.Increment(ref _writeGeneration);
+                    _ = _cache.Remove(id);
+                    _ = _cache.Remove(targetId);
+                    _itemEpochs[id] = _itemEpochs.GetValueOrDefault(id) + 1;
+                    _itemEpochs[targetId] = _itemEpochs.GetValueOrDefault(targetId) + 1;
+                }
+
+                _ = oldGate.Release();
             }
 
-            _ = oldGate.Release();
             ReleaseReservedId(targetId);
         }
+
+        NotifyChanged(id);
+
+        if (movedFolder)
+            NotifyChanged(targetId);
 
         return targetId;
     }
@@ -329,11 +382,13 @@ public sealed class DocumentStore<T> where T : NamedDocument
     public bool Delete(string id)
     {
         SemaphoreSlim gate = _writes.GetOrAdd(Checked(id), static _ => new SemaphoreSlim(1, 1));
+        var fileExists = false;
+        var removed = false;
         gate.Wait();
 
         try
         {
-            var fileExists = Exists(id);
+            fileExists = Exists(id);
             var folderExists = _fileName is not null && Directory.Exists(FolderOf(id));
 
             if (!fileExists && !folderExists)
@@ -350,14 +405,20 @@ public sealed class DocumentStore<T> where T : NamedDocument
             {
                 _ = Interlocked.Increment(ref _writeGeneration);
                 _ = _cache.Remove(id);
+                _itemEpochs[id] = _itemEpochs.GetValueOrDefault(id) + 1;
             }
 
-            return fileExists;
+            removed = true;
         }
         finally
         {
             _ = gate.Release();
         }
+
+        if (removed)
+            NotifyChanged(id);
+
+        return fileExists;
     }
 
     internal void ClearCache()
@@ -365,7 +426,10 @@ public sealed class DocumentStore<T> where T : NamedDocument
         lock (_cacheLock)
         {
             _ = Interlocked.Increment(ref _writeGeneration);
+            _clearEpoch++;
             _cache.Clear();
+            _cacheOrder.Clear();
+            _itemEpochs.Clear();
         }
     }
 }

@@ -14,7 +14,36 @@ using NE.ChatAI.Storage;
 namespace NE.ChatAI.Connections;
 
 /// <summary>A connection with the documents it names read: what a generation is made with.</summary>
-public sealed record ActiveProfile(string ConnectionId, ConnectionProfile Connection, ModelFormat Format, SystemPromptPreset SystemPrompt, PromptPreset Prompt, SamplerPreset Samplers);
+public sealed record ActiveProfile(string ConnectionId, ConnectionProfile Connection, ModelFormat Format, SystemPromptPreset SystemPrompt, PromptPreset Prompt, SamplerPreset Samplers)
+{
+    public BackendCapabilities Capabilities => BackendCapabilities.Of(Connection.Backend);
+
+    public ModelFormat? EffectiveFormat => Capabilities.PromptMode == PromptMode.Text ? Format : null;
+
+    public bool ThinkingAvailable => Capabilities.PromptMode == PromptMode.Text ? Format.Thought.IsDefined : Connection.SupportsThinking;
+
+    public bool ThinkingEnabled => Capabilities.PromptMode == PromptMode.Text ? Format.Thought.Enabled : Connection.Thinking;
+
+    /// <summary>Resolves the effective thinking flag sent to the backend and recorded in generation history.</summary>
+    public bool? ResolveThinking(bool continuing = false, bool? overrideThinking = null)
+    {
+        if (!ThinkingAvailable)
+            return null;
+
+        return !continuing && (overrideThinking ?? ThinkingEnabled);
+    }
+
+    /// <summary>Resolves the <see cref="ThoughtFormat"/> handed to <see cref="ReplyReader"/> for streaming chunks.</summary>
+    public ThoughtFormat EffectiveThoughtFormat(bool continuing = false, bool? overrideThinking = null)
+    {
+        if (continuing || Capabilities.PromptMode != PromptMode.Text)
+            return new ThoughtFormat();
+
+        return !Format.Thought.IsDefined || overrideThinking is not bool forced
+            ? Format.Thought
+            : Format.Thought with { Enabled = forced };
+    }
+}
 
 /// <summary>Loads active connection profiles, seeds first-start defaults and upgrades legacy preset fields.</summary>
 public static class Profiles
@@ -58,14 +87,12 @@ public static class Profiles
         {
             await MoveSystemPromptsOutAsync(data, cancellationToken).ConfigureAwait(false);
             await MoveNotePlacementOutAsync(data, cancellationToken).ConfigureAwait(false);
-            await UpgradeGemma4FormatAsync(data, cancellationToken).ConfigureAwait(false);
+            await UpgradeBuiltInDocumentsAsync(data, cancellationToken).ConfigureAwait(false);
 
             if (!Directory.Exists(Path.Combine(data.Root, "graphs")))
                 await DefaultDocuments.LayDownScenariosAsync(data, cancellationToken).ConfigureAwait(false);
             else if (!data.Scenarios.Exists(DefaultDocuments.ImpersonateScenarioId))
                 _ = await DefaultDocuments.EnsureScenarioAsync(data, DefaultDocuments.ImpersonateScenarioId, cancellationToken).ConfigureAwait(false);
-            else if (await data.Scenarios.ReadAsync(DefaultDocuments.ImpersonateScenarioId, cancellationToken).ConfigureAwait(false) is Scenario impersonate)
-                await UpgradeImpersonateAsync(data, impersonate, cancellationToken).ConfigureAwait(false);
 
             await UpgradeLegacyScenariosAsync(data, cancellationToken).ConfigureAwait(false);
 
@@ -92,6 +119,20 @@ public static class Profiles
         AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
 
         await data.WriteSettingsAsync(settings with { Connection = DefaultDocuments.ConnectionId }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Upgrades shipped Gemma 4 and Impersonate documents in <paramref name="data"/> to current field defaults.</summary>
+    public static async Task UpgradeBuiltInDocumentsAsync(DataFolder data, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        await UpgradeGemma4FormatAsync(data, cancellationToken).ConfigureAwait(false);
+
+        if (Directory.Exists(Path.Combine(data.Root, "graphs"))
+            && await data.Scenarios.ReadAsync(DefaultDocuments.ImpersonateScenarioId, cancellationToken).ConfigureAwait(false) is Scenario impersonate)
+        {
+            await UpgradeImpersonateAsync(data, impersonate, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private static async Task UpgradeGemma4FormatAsync(DataFolder data, CancellationToken cancellationToken)

@@ -50,6 +50,9 @@ public sealed record PromptSpec
     /// <summary>Who speaks the reply's opening turn; <c>null</c> defaults to the character's name.</summary>
     public string? ReplySpeaker { get; init; }
 
+    /// <summary>Role of the reply's opening or continuation turn in chat-completion mode; defaults to <see cref="PromptRole.Model"/>.</summary>
+    public PromptRole ReplyRole { get; init; } = PromptRole.Model;
+
     /// <summary>A reply being continued, its words so far: the reply's turn opens with them, and the model goes on from there.</summary>
     public string? Continuation { get; init; }
 }
@@ -111,15 +114,19 @@ public static class PromptBuilder
         var userName = spec.UserName.Length > 0 ? spec.UserName : spec.Persona?.Name ?? string.Empty;
         var replySpeaker = spec.ReplySpeaker ?? characterName;
         Dictionary<string, string> names = new(StringComparer.OrdinalIgnoreCase) { ["char"] = characterName, ["user"] = userName };
-        Dictionary<string, string> values = Values(spec, names);
+        var separator = RenderMultiline(spec.Prompt.ExampleSeparator, names);
+        Dictionary<string, string> values = Values(spec, names, separator);
         Dictionary<string, StringBuilder> contributions = [with(StringComparer.Ordinal)];
 
         var story = Macros.Render(spec.Prompt.StoryString, values, (macro, value) => Contribute(contributions, macro, value));
         var examplesInStory = contributions.ContainsKey(PromptBlocks.Examples);
-        var top = Top(spec, names, values, story, examplesInStory);
+        var appendedExamples = !examplesInStory && values["mesExamples"].Length > 0
+            ? (separator.Length > 0 ? $"{separator}\n{values["mesExamples"]}" : values["mesExamples"])
+            : string.Empty;
+        var top = Top(spec, names, story, appendedExamples);
 
-        if (!examplesInStory)
-            Contribute(contributions, "mesExamples", values["mesExamples"]);
+        if (appendedExamples.Length > 0)
+            Contribute(contributions, "mesExamples", appendedExamples);
 
         var historyLore = LoreText(spec, LorePosition.InHistory, names);
         var notes = Notes(spec, names);
@@ -138,9 +145,12 @@ public static class PromptBuilder
         var postTurn = postText.Length == 0 ? string.Empty : effectiveFormat is null ? postText : effectiveFormat.Turn(PromptRole.System, postText);
         var instructionTurn = formattedInstruction is null ? string.Empty : effectiveFormat is null ? formattedInstruction.Text : effectiveFormat.Turn(formattedInstruction.Role, formattedInstruction.Text);
 
+        var continuationTurn = spec.Continuation is { Length: > 0 } continuationWords
+            ? TurnText(includeNames, spec.ReplyRole, continuationWords, replySpeaker)
+            : string.Empty;
         var bareOpening = effectiveFormat is null ? string.Empty : effectiveFormat.Opening(replySpeaker);
         var opening = effectiveFormat is null
-            ? spec.Continuation ?? string.Empty
+            ? continuationTurn
             : spec.Continuation is string words ? effectiveFormat.Continuing(replySpeaker, words) : bareOpening;
 
         Dictionary<string, int> blocks = [with(StringComparer.Ordinal)];
@@ -170,12 +180,14 @@ public static class PromptBuilder
             if (historyTokens + tokens > room)
                 break;
 
-            kept.Insert(0, new KeptMessage(role, speaker, body));
+            kept.Add(new KeptMessage(role, speaker, body));
             historyTokens += tokens;
         }
 
+        kept.Reverse();
+
         var noteAt = NoteInsertionIndex(kept.Count, spec.NotePlacement.Depth);
-        IReadOnlyList<PromptTurn> turns = AssembleTurns(top, kept, historyLore, notes, spec.NotePlacement.Role, noteAt, postText, formattedInstruction, spec.Continuation, replySpeaker);
+        IReadOnlyList<PromptTurn> turns = AssembleTurns(top, kept, historyLore, notes, spec.NotePlacement.Role, noteAt, postText, formattedInstruction, continuationTurn, spec.ReplyRole, replySpeaker);
         var text = effectiveFormat is null ? string.Empty : AssembleText(effectiveFormat, topTurn, kept, loreTurn, noteTurn, noteAt, postTurn, instructionTurn, opening);
 
         await CountContributionsAsync(blocks, contributions, counter, cancellationToken).ConfigureAwait(false);
@@ -198,7 +210,10 @@ public static class PromptBuilder
         return new BuiltPrompt(text, turns, blocks, total, kept.Count, spec.History.Count - kept.Count, counter.Kind);
     }
 
-    private static Dictionary<string, string> Values(PromptSpec spec, Dictionary<string, string> names)
+    private static string RenderMultiline(string template, IReadOnlyDictionary<string, string> names)
+        => Macros.Render(template, names).Replace("\r\n", "\n", StringComparison.Ordinal);
+
+    private static Dictionary<string, string> Values(PromptSpec spec, Dictionary<string, string> names, string separator)
     {
         Character? character = spec.Character;
         var presetSystem = Macros.Render(spec.SystemPrompt, names).TrimEnd('\r', '\n');
@@ -218,7 +233,7 @@ public static class PromptBuilder
             ["wiAfter"] = after,
             ["loreBefore"] = before,
             ["loreAfter"] = after,
-            ["mesExamples"] = Examples(examplesRaw, Macros.Render(spec.Prompt.ExampleSeparator, names)),
+            ["mesExamples"] = Examples(examplesRaw, separator),
             ["mesExamplesRaw"] = examplesRaw
         };
     }
@@ -231,11 +246,11 @@ public static class PromptBuilder
         if (examples.Length == 0)
             return string.Empty;
 
-        IEnumerable<string> dialogues = examples.Split(ExampleStart, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var dialogues = examples.Split(ExampleStart, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         return separator.Length == 0
             ? string.Join("\n\n", dialogues)
-            : string.Join('\n', dialogues.Select(dialogue => $"{separator}\n{dialogue}"));
+            : string.Join($"\n{separator}\n", dialogues);
     }
 
     private static void Contribute(Dictionary<string, StringBuilder> contributions, string macro, string value)
@@ -249,14 +264,14 @@ public static class PromptBuilder
         _ = text.Append(value);
     }
 
-    private static string Top(PromptSpec spec, Dictionary<string, string> names, Dictionary<string, string> values, string story, bool examplesInStory)
+    private static string Top(PromptSpec spec, Dictionary<string, string> names, string story, string appendedExamples)
     {
         var top = story.Trim('\r', '\n');
 
-        if (!examplesInStory && values["mesExamples"].Length > 0)
-            top = Join(top, values["mesExamples"]);
+        if (appendedExamples.Length > 0)
+            top = Join(top, appendedExamples);
 
-        return spec.Prompt.ChatStart.Length > 0 ? Join(top, Macros.Render(spec.Prompt.ChatStart, names)) : top;
+        return spec.Prompt.ChatStart.Length > 0 ? Join(top, RenderMultiline(spec.Prompt.ChatStart, names)) : top;
     }
 
     private static string Join(string first, string second)
@@ -267,7 +282,7 @@ public static class PromptBuilder
 
     private static string TurnText(bool includeNames, PromptRole role, string text, string? speaker)
         => includeNames && role != PromptRole.System && !string.IsNullOrEmpty(speaker)
-            ? $"{speaker}: {text}"
+            ? $"{speaker}: {text.TrimStart(' ')}"
             : text;
 
     private static PromptRole RoleOf(PromptMessage message)
@@ -296,7 +311,7 @@ public static class PromptBuilder
         var text = rawText.TrimEnd('\r', '\n');
 
         if (message.Role != MessageRole.System && !string.IsNullOrEmpty(speaker))
-            text = $"{speaker}: {text}";
+            text = $"{speaker}: {text.TrimStart(' ')}";
 
         if (message.Role != MessageRole.Character || !spec.Prompt.Thoughts.KeepInHistory || string.IsNullOrEmpty(message.Thought))
             return text;
@@ -312,7 +327,7 @@ public static class PromptBuilder
     private static int NoteInsertionIndex(int messageCount, int depth)
         => Math.Clamp(messageCount - Math.Max(0, depth), 0, messageCount);
 
-    private static List<PromptTurn> AssembleTurns(string top, List<KeptMessage> kept, string historyLore, string notes, PromptRole noteRole, int noteAt, string postText, PromptTurn? instruction, string? continuation, string replySpeaker)
+    private static List<PromptTurn> AssembleTurns(string top, List<KeptMessage> kept, string historyLore, string notes, PromptRole noteRole, int noteAt, string postText, PromptTurn? instruction, string? continuation, PromptRole replyRole, string replySpeaker)
     {
         List<PromptTurn> turns = [];
 
@@ -344,7 +359,7 @@ public static class PromptBuilder
             turns.Add(instruction);
 
         if (!string.IsNullOrEmpty(continuation))
-            turns.Add(new PromptTurn(PromptRole.Model, PromptBlocks.History, continuation, replySpeaker.Length == 0 ? null : replySpeaker));
+            turns.Add(new PromptTurn(replyRole, PromptBlocks.History, continuation, replySpeaker.Length == 0 ? null : replySpeaker));
 
         return turns;
     }

@@ -37,14 +37,19 @@ public static class ChatEditing
             return chat;
 
         List<MessageVariant> variants = [.. message.Variants];
+        MessageRole nextRole = variants[chosen].Role ?? message.Role;
         IReadOnlyList<ChatMessage> tail = variants[chosen].Tail ?? [];
 
-        variants[shown] = variants[shown] with { Tail = After(chat, at) };
+        variants[shown] = variants[shown] with
+        {
+            Role = nextRole != message.Role ? (variants[shown].Role ?? message.Role) : variants[shown].Role,
+            Tail = After(chat, at)
+        };
         variants[chosen] = variants[chosen] with { Tail = null };
 
         return chat with
         {
-            Messages = [.. chat.Messages.Take(at), message with { Variants = variants, Chosen = chosen }, .. tail],
+            Messages = [.. chat.Messages.Take(at), message with { Role = nextRole, Variants = variants, Chosen = chosen }, .. tail],
             Records = ChatRecords.PinVariantRecords(chat.Records, message.Id, shown),
             Visuals = ChatVisuals.PinVariantVisuals(chat.Visuals, message.Id, shown)
         };
@@ -67,7 +72,11 @@ public static class ChatEditing
     internal static int Shown(ChatMessage message)
         => Math.Clamp(message.Chosen, 0, Math.Max(0, message.Variants.Count - 1));
 
-    internal static Dictionary<string, int> IndexMap(IReadOnlyList<ChatMessage> messages)
+    private static List<ChatMessage>? After(Chat chat, int at)
+        => at + 1 < chat.Messages.Count ? [.. chat.Messages.Skip(at + 1)] : null;
+
+    /// <summary>Maps each message id in <paramref name="messages"/> to its zero-based position.</summary>
+    public static Dictionary<string, int> IndexMap(IReadOnlyList<ChatMessage> messages)
     {
         Dictionary<string, int> map = new(messages.Count, StringComparer.Ordinal);
 
@@ -109,9 +118,6 @@ public static class ChatEditing
         return copy;
     }
 
-    private static List<ChatMessage>? After(Chat chat, int at)
-        => at + 1 < chat.Messages.Count ? [.. chat.Messages.Skip(at + 1)] : null;
-
     /// <summary>Appends and selects <paramref name="variant"/> on <paramref name="messageId"/>, preserving the previous variant's downstream tail.</summary>
     public static Chat AddVariant(Chat chat, string messageId, MessageVariant variant, GenerationRecord? record)
     {
@@ -141,6 +147,95 @@ public static class ChatEditing
         };
     }
 
+    /// <summary>Appends and selects a multi-segment manual greeting variant on <c>Messages[0]</c>, storing the previous opening's tail.</summary>
+    public static Chat AddGreetingVariant(Chat chat, IReadOnlyList<ChatDraftSegment> segments, DateTimeOffset at)
+    {
+        ArgumentNullException.ThrowIfNull(chat);
+        ArgumentNullException.ThrowIfNull(segments);
+
+        if (chat.Messages.Count == 0 || segments.Count == 0)
+            return chat;
+
+        ChatMessage root = chat.Messages[0];
+        var shown = Shown(root);
+        MessageRole nextRole = segments[0].Role;
+        List<MessageVariant> variants = [.. root.Variants];
+        var storeRoles = nextRole != root.Role || variants.Any(static v => v.Role is not null);
+
+        if (variants.Count > 0)
+        {
+            variants[shown] = variants[shown] with
+            {
+                Role = storeRoles ? (variants[shown].Role ?? root.Role) : null,
+                Tail = After(chat, 0)
+            };
+        }
+
+        variants.Add(new MessageVariant
+        {
+            Text = segments[0].Text,
+            Role = storeRoles ? nextRole : null
+        });
+
+        List<ChatMessage> tail = BuildGreetingTail(segments, at);
+
+        return chat with
+        {
+            Messages = [root with { Role = nextRole, Greeting = true, Variants = variants, Chosen = variants.Count - 1 }, .. tail],
+            Records = variants.Count > 1 ? ChatRecords.PinVariantRecords(chat.Records, root.Id, shown) : chat.Records,
+            Visuals = variants.Count > 1 ? ChatVisuals.PinVariantVisuals(chat.Visuals, root.Id, shown) : chat.Visuals
+        };
+    }
+
+    internal static List<ChatMessage> BuildGreetingTail(IReadOnlyList<ChatDraftSegment> segments, DateTimeOffset at)
+    {
+        List<ChatMessage> tail = [with(Math.Max(0, segments.Count - 1))];
+
+        for (var i = 1; i < segments.Count; i++)
+        {
+            tail.Add(new ChatMessage
+            {
+                Id = ChatLibrary.NewMessageId(),
+                Role = segments[i].Role,
+                Greeting = true,
+                Variants = [new MessageVariant { Text = segments[i].Text }],
+                At = at
+            });
+        }
+
+        return tail;
+    }
+
+    /// <summary>
+    /// Returns the last message id when <paramref name="messages"/> still consists solely of an untouched opening greeting whose root has multiple variants;
+    /// otherwise <c>null</c> so each message shows its own variants.
+    /// </summary>
+    public static string? GreetingSwipeHostId(IReadOnlyList<ChatMessage> messages)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+
+        if (messages.Count == 0 || messages[0].Variants.Count <= 1 || !IsRootGreeting(messages[0]))
+            return null;
+
+        for (var i = 1; i < messages.Count; i++)
+        {
+            ChatMessage message = messages[i];
+
+            if (!message.Greeting || message.Variants.Count != 1 || message.Current.Generation is not null)
+                return null;
+        }
+
+        return messages[^1].Id;
+    }
+
+    /// <summary>Whether <paramref name="firstMessage"/> is an ungenerated opening greeting at position 0.</summary>
+    public static bool IsRootGreeting(ChatMessage firstMessage)
+    {
+        ArgumentNullException.ThrowIfNull(firstMessage);
+
+        return firstMessage.Greeting || (firstMessage.Role == MessageRole.Character && firstMessage.Current.Generation is null && firstMessage.Current.Seed is null);
+    }
+
     /// <summary>Puts a new variant in place of the one shown and drops the messages after the message: the message made again from there.</summary>
     public static Chat Remake(Chat chat, string messageId, MessageVariant variant, GenerationRecord? record)
     {
@@ -152,7 +247,8 @@ public static class ChatEditing
         if (at < 0)
             return chat;
 
-        IReadOnlyList<ChatMessage> after = [.. chat.Messages.Take(at), WithCurrent(chat.Messages[at], variant with { Tail = null })];
+        ChatMessage remade = WithCurrent(chat.Messages[at], variant with { Tail = null });
+        IReadOnlyList<ChatMessage> after = [.. chat.Messages.Take(at), remade.Greeting ? remade with { Greeting = false } : remade];
 
         return chat with
         {

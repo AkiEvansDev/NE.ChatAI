@@ -73,12 +73,23 @@ if [ "$CHECK_UPDATE" = "1" ]; then
             curl -fsSL -H "User-Agent: NE.ChatAI-Launcher" "$DOWNLOAD_URL" -o "$TMP_ARCHIVE"
             tar -xzf "$TMP_ARCHIVE" -C "$STAGING"
 
-            rm -rf "$APP_DIR"
-            if [ -d "$STAGING/app" ]; then
-                mv "$STAGING/app" "$APP_DIR"
-            else
-                mv "$STAGING" "$APP_DIR"
+            BACKUP_DIR="$ROOT/app.old"
+            rm -rf "$BACKUP_DIR"
+            if [ -d "$APP_DIR" ]; then
+                mv "$APP_DIR" "$BACKUP_DIR"
             fi
+            if [ -d "$STAGING/app" ]; then
+                target_src="$STAGING/app"
+            else
+                target_src="$STAGING"
+            fi
+            if ! mv "$target_src" "$APP_DIR"; then
+                if [ ! -d "$APP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
+                    mv "$BACKUP_DIR" "$APP_DIR"
+                fi
+                exit 1
+            fi
+            rm -rf "$BACKUP_DIR"
             chmod +x "$BIN_PATH"
             printf '%s\n' "$LATEST" > "$VERSION_FILE"
 
@@ -119,7 +130,15 @@ echo "  Data:  $DATA_DIR"
 echo ""
 
 if [ "$OPEN_BROWSER" = "1" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "http://localhost:$PORT" >/dev/null 2>&1 || true
+    (
+        for _ in $(seq 1 50); do
+            if curl -fsSo /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null || (echo >/dev/tcp/127.0.0.1/"$PORT") >/dev/null 2>&1; then
+                xdg-open "http://localhost:$PORT" >/dev/null 2>&1 || true
+                exit 0
+            fi
+            sleep 0.2
+        done
+    ) &
 fi
 
 cd "$APP_DIR"

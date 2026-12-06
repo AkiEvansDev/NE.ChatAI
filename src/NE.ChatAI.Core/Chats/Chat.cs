@@ -19,6 +19,9 @@ public sealed record MessageVariant
 {
     public string Text { get; init; } = string.Empty;
 
+    /// <summary>Role override when variants of an opening greeting start with different speakers (<c>null</c> inherits <see cref="ChatMessage.Role"/>).</summary>
+    public MessageRole? Role { get; init; }
+
     public string? Thought { get; init; }
 
     /// <summary>The seed it was generated with; <c>null</c> for a variant not generated — a first message, an edit.</summary>
@@ -40,6 +43,10 @@ public sealed record ChatMessage
     public required string Id { get; init; }
 
     public MessageRole Role { get; init; }
+
+    /// <summary>True when seeded from a character's <c>FirstMessages</c> so multi-turn greetings swipe from the scene's last message until the chat advances.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Greeting { get; init; }
 
     public IReadOnlyList<MessageVariant> Variants { get; init; } = [];
 

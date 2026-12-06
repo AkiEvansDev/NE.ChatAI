@@ -9,11 +9,28 @@ namespace NE.ChatAI.Controllers;
 /// <summary>A connection as its editor shows it.</summary>
 internal sealed partial class ConnectionDraft : RecursiveObservable, IDocumentDraft<ConnectionProfile>
 {
+    public const string NoneSecretId = "-";
+
     [RecursiveMember]
     public partial string Name { get; set; } = string.Empty;
 
     [RecursiveMember]
+    public partial string Backend { get; set; } = nameof(BackendKind.KoboldCpp);
+
+    [RecursiveMember]
     public partial string Address { get; set; } = string.Empty;
+
+    [RecursiveMember]
+    public partial string Secret { get; set; } = NoneSecretId;
+
+    [RecursiveMember]
+    public partial string Model { get; set; } = string.Empty;
+
+    [RecursiveMember]
+    public partial bool ExtendedSamplers { get; set; }
+
+    [RecursiveMember]
+    public partial bool SupportsThinking { get; set; }
 
     [RecursiveMember]
     public partial bool ContextAuto { get; set; } = true;
@@ -36,7 +53,12 @@ internal sealed partial class ConnectionDraft : RecursiveObservable, IDocumentDr
     public void Show(ConnectionProfile connection)
     {
         Name = connection.Name;
+        Backend = connection.Backend.ToString();
         Address = connection.Address?.ToString() ?? string.Empty;
+        Secret = string.IsNullOrWhiteSpace(connection.Secret) ? NoneSecretId : connection.Secret;
+        Model = connection.Model ?? string.Empty;
+        ExtendedSamplers = connection.ExtendedSamplers;
+        SupportsThinking = connection.SupportsThinking;
         ContextAuto = connection.ContextLength.Auto;
         ContextValue = connection.ContextLength.Value;
         Instruct = connection.Instruct;
@@ -46,16 +68,30 @@ internal sealed partial class ConnectionDraft : RecursiveObservable, IDocumentDr
     }
 
     public ConnectionProfile Apply(ConnectionProfile kept)
-        => kept with
+    {
+        var trimmedAddress = Address.Trim();
+        Uri? resolvedAddress = trimmedAddress.Length == 0
+            ? null
+            : Uri.TryCreate(trimmedAddress, UriKind.Absolute, out Uri? parsed) && parsed.Scheme is "http" or "https" ? parsed : kept.Address;
+        var trimmedModel = Model.Trim();
+        var trimmedSecret = Secret.Trim();
+
+        return kept with
         {
             Name = Name.Trim(),
-            Address = Uri.TryCreate(Address.Trim(), UriKind.Absolute, out Uri? address) && address.Scheme is "http" or "https" ? address : kept.Address,
+            Backend = Enum.TryParse(Backend, out BackendKind kind) ? kind : kept.Backend,
+            Address = resolvedAddress,
+            Secret = trimmedSecret.Length == 0 || trimmedSecret == NoneSecretId ? null : trimmedSecret,
+            Model = trimmedModel.Length == 0 ? null : trimmedModel,
+            ExtendedSamplers = ExtendedSamplers,
+            SupportsThinking = SupportsThinking,
             ContextLength = new ContextLength { Auto = ContextAuto, Value = (int)ContextValue },
             Instruct = Instruct,
             SystemPrompt = SystemPrompt,
             Prompt = Prompt,
             Samplers = Samplers
         };
+    }
 }
 
 /// <summary>A model format as its editor shows it; the stop sequences one to a line.</summary>
@@ -222,8 +258,8 @@ internal sealed partial class PromptDraft : RecursiveObservable, IDocumentDraft<
         {
             Name = Name.Trim(),
             StoryString = StoryString,
-            ExampleSeparator = ExampleSeparator,
-            ChatStart = ChatStart,
+            ExampleSeparator = ExampleSeparator.Replace("\r\n", "\n", StringComparison.Ordinal),
+            ChatStart = ChatStart.Replace("\r\n", "\n", StringComparison.Ordinal),
             IncludeNames = IncludeNames,
             Thoughts = new ThoughtHandling
             {
