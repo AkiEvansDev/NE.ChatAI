@@ -106,11 +106,11 @@ internal static class ChatsPanel
             .SetSize(UISize.Small)
             .OnClick(nameof(ShellController.AskDeletePanelCard), UIAction.ArgCurrentItemKey("cardId"));
         StackPanelComponent actions = showEdit
-            ? UILayout.Row(4,
+            ? UILayout.Row(0,
                 UIIconButtons.Edit().SetSize(UISize.Small).OnClick(nameof(ShellController.EditPanelCardAsync), UIAction.ArgCurrentItemKey("cardId")),
                 delete
             )
-            : UILayout.Row(4, delete);
+            : UILayout.Row(0, delete);
 
         return new ContainerComponent()
             .SetColumn(1, UIGridUnit.Auto())
@@ -211,7 +211,7 @@ internal static class ChatsPanel
                 .SetVerticalAlignment(UIAlignment.Center)
                 .SetPlacement(1, 1, 23, 1)
             )
-            .AddChild(UILayout.Row(4,
+            .AddChild(UILayout.Row(0,
                     UIIconButtons.Rename()
                         .SetSize(UISize.Small)
                         .OnClick(nameof(ShellController.AskRenameChat), UIAction.ArgCurrentItemKey("chatId")),

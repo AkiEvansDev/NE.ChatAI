@@ -376,6 +376,8 @@ internal sealed partial class ChatController
                 });
             }
         }
+
+        item.SyncFooterVisibility();
     }
 
     private static UIPhrase FormatRecordTitle(ChatRecord record, string? name)

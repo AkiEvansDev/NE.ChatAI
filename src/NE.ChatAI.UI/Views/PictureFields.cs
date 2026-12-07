@@ -12,8 +12,6 @@ internal static class PictureFields
     private const double PreviewHeight = 180;
     private const double PreviewColumnWidth = 480;
     private const double PreviewAvatarSize = 40;
-    private const double GalleryTileWidth = 228;
-    private const double GalleryDesktopTileWidth = 244;
 
     public static StackPanelComponent Background<TSource>(string title, string hint, Expression<Func<TSource, PictureSlot>> slot, string save, string remove, Expression<Func<TSource, object?>>? author = null, Expression<Func<TSource, object?>>? avatar = null, string? dimSliderId = null)
     {
@@ -53,8 +51,7 @@ internal static class PictureFields
         ImageComponent avatarImage = new ImageComponent()
             .SetAltText("chatai.chat.avatar")
             .SetShape(UIShape.Circle)
-            .SetWidth(UILayoutLength.Absolute(PreviewAvatarSize))
-            .SetMargin(UIThickness.All(0, 2, 0, 0));
+            .SetWidth(UILayoutLength.Absolute(PreviewAvatarSize));
 
         if (avatar is not null)
             _ = avatarImage.BindSource(avatar);
@@ -81,7 +78,7 @@ internal static class PictureFields
                 .SetMaxWidth(UILayoutLength.Absolute(PreviewColumnWidth))
                 .SetHorizontalAlignment(UIAlignment.Center)
                 .SetColumn(1, UIGridUnit.Auto())
-                .AddChild(UILayout.Stack(4,
+                .AddChild(UILayout.Stack(2,
                         avatarImage,
                         new TextComponent()
                             .SetTitle("42")
@@ -93,7 +90,7 @@ internal static class PictureFields
                     .SetVerticalAlignment(UIAlignment.Center)
                     .SetPlacement(1, 1, 1, 1)
                 )
-                .AddChild(UILayout.Stack(4,
+                .AddChild(UILayout.Stack(2,
                         speaker,
                         ChatView.StyleMessageMarkdown(new MarkdownDisplayComponent().BindText<ShellController>(static x => x.BackgroundPreviewText))
                     )
@@ -145,7 +142,6 @@ internal static class PictureFields
             .Muted()
             .SetTextAlignment(UITextAlignment.Center)
             .SetWrapMode(UITextWrapMode.NoWrap)
-            .SetMargin(UIThickness.Uniform(6))
             .BindTitle<GalleryItem>(static x => x.CopyText, UIBindingScope.Relative)
             .BindTooltip<GalleryItem>(static x => x.Tooltip, UIBindingScope.Relative)
             .SetTooltipPlain(true)
@@ -171,26 +167,19 @@ internal static class PictureFields
             .OnItemClick(ShellController.GalleryCopyAction, new ShowNotificationEffect("chatai.copied", UIColorStyle.Success))
             .OnItemClick(actionCommand, UIAction.ArgCurrentItemKey("action"), UIAction.ArgParent<GalleryItem>("imageId", static x => x.Id));
 
-        SurfaceComponent tile = new SurfaceComponent()
-            .SetWidth(UILayoutLength.Absolute(GalleryTileWidth), xl: UILayoutLength.Absolute(GalleryDesktopTileWidth))
-            .SetPadding(UIThickness.Uniform(0))
+        ImageComponent image = new ImageComponent()
+            .BindSource<GalleryItem>(static x => x.Preview, UIBindingScope.Relative)
+            .BindAltText<GalleryItem>(static x => x.CopyText, UIBindingScope.Relative)
+            .AsContent(ImageComponent.AltTextProperty)
             .SetBorderRadius(UICornerRadius.Uniform(8))
-            .SetOverflow(UIOverflow.Hidden)
-            .OnClickShowImage(amongRows: true)
-            .SetContent(UILayout.Stack(0,
-                new ImageComponent()
-                    .BindSource<GalleryItem>(static x => x.Preview, UIBindingScope.Relative)
-                    .BindAltText<GalleryItem>(static x => x.CopyText, UIBindingScope.Relative)
-                    .AsContent(ImageComponent.AltTextProperty)
-                    .SetBorderRadius(UICornerRadius.Uniform(0))
-                    .SetFit(UIImageFit.Cover)
-                    .SetWidth(UILayoutLength.Fill())
-                    .SetHeight(UILayoutLength.Absolute(GalleryTileWidth), xl: UILayoutLength.Absolute(GalleryDesktopTileWidth)),
-                captionText
-            )
-        );
+            .SetAspectRatio(UIAspectRatio.Square)
+            .SetFit(UIImageFit.Cover)
+            .SetWidth(UILayoutLength.Fill())
+            .OnClickShowImage(amongRows: true);
 
-        return UILayout.Stack(0, tile, replacePicker)
-            .SetContextMenu(contextMenu);
+        return UILayout.Stack(4, image, captionText, replacePicker)
+            .SetMinWidth(UILayoutLength.Absolute(0))
+            .SetContextMenu(contextMenu)
+            .SetPlacement(1, 1, 12, 1, sm: UIGridPlacement.At(1, 1, 8, 1), xl: UIGridPlacement.At(1, 1, 6, 1));
     }
 }

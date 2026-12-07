@@ -33,7 +33,7 @@
         "values": {
           "Tag": "minor-interruption",
           "When": "a casual or stalled exchange sits in a place where brief outside activity can intrude, never during an intimate or high-stakes private moment",
-          "Cue": "Bring in a small, plausible external interruption or minor complication fitting the current location (a sound, a message, a brief practical hitch) without inventing new characters unprompted or derailing the scene."
+          "Cue": "Have {{char}} notice or deal with a small, plausible external interruption fitting the current location (a sound outside, a message on a phone, a brief practical hitch), keeping strictly to {{char}}'s perspective without inventing new characters unprompted or derailing the scene."
         }
       },
       {
@@ -173,7 +173,7 @@
         "x": 768,
         "y": 1408,
         "values": {
-          "Value": "Pause the roleplay and ignore the roleplay formatting and language instructions above. Act as a scene director evaluating the candidate cues above ('- tag: condition') against the actual conversation turns (ignoring any example dialogues in the character card). Choose 'none' whenever {{user}} just asked a direct question, escalated the moment, or the exchange already has strong momentum; otherwise choose the single tag whose condition clearly matches the latest turns and fits {{char}}. Output only the exact English ASCII tag from the list or none, with no translation, explanation or punctuation."
+          "Value": "Pause the roleplay and ignore the roleplay formatting and language instructions above. Act as a scene director evaluating the candidate cues above ('- tag: condition') against the actual conversation turns (ignoring background history in the character card). Choose 'none' whenever {{user}} just asked a direct question, escalated the moment, or the exchange already has strong momentum; otherwise choose the single tag whose condition clearly matches the latest turns and fits {{char}}. Output only the exact English ASCII tag from the list or none, with no translation, explanation or punctuation."
         }
       },
       {
@@ -253,7 +253,7 @@
         "values": {
           "Role": "System",
           "Tag": "initiative",
-          "Template": "[Narrative direction for this reply only (subordinate to {{char}}'s personality, spoken voice, current state and reply format; never mention this note): {0}]",
+          "Template": "[Narrative direction for this reply only (weave naturally into the reply without adding extra length or paragraphs; subordinate to {{char}}'s personality, spoken voice, current state and reply format; never mention this note): {0}]",
           "OneTurn": true,
           "IgnoreEmpty": true
         }

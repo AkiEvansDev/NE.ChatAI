@@ -138,7 +138,7 @@ internal static class CardEditor
                     .SetDescriptionType(UITextAppearance.Caption)
                     .SetDescriptionColor(UIThemeColor.Muted)
                     .SetDescriptionPlain(true)
-                    .SetMargin(UIThickness.All(0, 0, 68, 0))
+                    .SetMargin(UIThickness.All(0, 0, 64, 0))
                     .SetRenamable(true)
                     .BindTitle<ArticleItem>(static x => x.Header, UIBindingScope.Relative)
                     .BindDescription<ArticleItem>(static x => x.Summary, UIBindingScope.Relative)
@@ -148,7 +148,7 @@ internal static class CardEditor
             .BindExpanded<ArticleItem>(static x => x.Expanded, UIBindingScope.Relative)
             .SetContent(UILayout.Stack(12, fields));
 
-        return expander.SetHeaderAction(UILayout.Row(4,
+        return expander.SetHeaderAction(UILayout.Row(0,
             UIIconButtons.Rename()
                 .SetSize(UISize.Small)
                 .InteractOn(EventNames.Click, new RenameItemEffect(headerRegion!)),

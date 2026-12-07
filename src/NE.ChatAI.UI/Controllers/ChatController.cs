@@ -68,6 +68,9 @@ internal sealed partial class ChatMessageItem : RecursiveObservable, IBindableIt
     [RecursiveMember]
     public partial UIVisibility ToolsVisibility { get; set; } = UIVisibility.Visible;
 
+    [RecursiveMember]
+    public partial bool ToolsEnabled { get; set; } = true;
+
     [RecursiveMember(false)]
     public RecursiveCollection<MenuItem> Actions { get; } = [];
 
@@ -94,6 +97,9 @@ internal sealed partial class ChatMessageItem : RecursiveObservable, IBindableIt
 
     [RecursiveMember]
     public partial UIVisibility SwipeVisibility { get; set; } = UIVisibility.Collapsed;
+
+    [RecursiveMember]
+    public partial UIVisibility FooterVisibility { get; set; } = UIVisibility.Collapsed;
 
     [RecursiveMember]
     public partial bool HasPrevious { get; set; }
@@ -133,6 +139,9 @@ internal sealed partial class ChatMessageItem : RecursiveObservable, IBindableIt
 
     public void RefreshThought(bool hidden)
         => ShowThought(Thought, hidden, _thinking);
+
+    public void SyncFooterVisibility()
+        => FooterVisibility = SwipeVisibility == UIVisibility.Visible || Records.Count > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
 }
 
 /// <summary>Home chat controller (<c>/</c>): manages the open chat, streams model replies, and coordinates triggered scenarios.</summary>
@@ -853,7 +862,8 @@ internal sealed partial class ChatController : ShellController
             Avatar = AvatarOf(role),
             ActorAvatarVisibility = role == MessageRole.System ? UIVisibility.Collapsed : UIVisibility.Visible,
             SceneAvatarVisibility = role == MessageRole.System ? UIVisibility.Visible : UIVisibility.Collapsed,
-            CanOpenAuthor = !_generating && HasAuthorCard(role)
+            CanOpenAuthor = !_generating && HasAuthorCard(role),
+            ToolsEnabled = !_generating
         };
 
         PopulateActions(item.Actions, role, greeting);
@@ -906,6 +916,7 @@ internal sealed partial class ChatController : ShellController
 
         item.Text = expandedText;
         item.CanOpenAuthor = !_generating && HasAuthorCard(message.Role);
+        item.ToolsEnabled = !_generating;
 
         if (!_generating && _editingId == message.Id)
         {
@@ -917,7 +928,7 @@ internal sealed partial class ChatController : ShellController
                 item.ShowEditor(null);
 
             item.ShowLoading(false);
-            item.ToolsVisibility = !_generating ? UIVisibility.Visible : UIVisibility.Collapsed;
+            item.ToolsVisibility = UIVisibility.Visible;
         }
 
         item.ShowThought(message.Current.Thought, _hideThoughts, thinking: false);
@@ -959,6 +970,7 @@ internal sealed partial class ChatController : ShellController
                 item.SwipeVisibility = UIVisibility.Collapsed;
                 item.HasPrevious = false;
                 item.HasNext = false;
+                item.SyncFooterVisibility();
                 return;
             }
         }
@@ -968,6 +980,7 @@ internal sealed partial class ChatController : ShellController
         item.SwipeVisibility = swipeSource.Variants.Count > 1 ? UIVisibility.Visible : UIVisibility.Collapsed;
         item.HasPrevious = !_generating && chosen > 0;
         item.HasNext = !_generating && chosen < swipeSource.Variants.Count - 1;
+        item.SyncFooterVisibility();
     }
 
     private void ShowLastActions()
@@ -1142,7 +1155,8 @@ internal sealed partial class ChatController : ShellController
             if (ReferenceEquals(item, Messages.Live))
             {
                 item.CanOpenAuthor = false;
-                item.ToolsVisibility = UIVisibility.Collapsed;
+                item.ToolsVisibility = UIVisibility.Visible;
+                item.ToolsEnabled = false;
                 item.HasPrevious = false;
                 item.HasNext = false;
 
@@ -1158,11 +1172,13 @@ internal sealed partial class ChatController : ShellController
                     item.SwipeVisibility = UIVisibility.Collapsed;
                 }
 
+                item.SyncFooterVisibility();
                 continue;
             }
 
             item.CanOpenAuthor = !_generating && HasAuthorCard(item.Role);
-            item.ToolsVisibility = !_generating && _editingId != item.Id ? UIVisibility.Visible : UIVisibility.Collapsed;
+            item.ToolsVisibility = !_generating && _editingId == item.Id ? UIVisibility.Collapsed : UIVisibility.Visible;
+            item.ToolsEnabled = !_generating;
 
             if (_chat?.Messages.FirstOrDefault(message => message.Id == item.Id) is ChatMessage current)
                 ApplySwipeState(item, current, greetingHostId);

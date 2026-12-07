@@ -57,7 +57,7 @@
         "x": 0,
         "y": 1248,
         "values": {
-          "Value": "Stop roleplaying and ignore the style rules above. Write in the dialogue's language, in past tense, using the character names.\nMerge [Summary of earlier events] (if present) and the conversation turns above into one chronological summary (ignore any example dialogues in the character card).\n\nKeep: timeline and location shifts, relationship changes, promises, secrets learned, conflicts, injuries, key items, lasting outfit changes, and intimate acts.\nDrop: small talk, repeated gestures, atmosphere.\nFormat: output only plain summary prose in direct everyday words, with no headings, bullets, quotes, commentary, or euphemisms/censorship for sex or violence."
+          "Value": "Stop roleplaying and ignore the roleplay format above. Write in the dialogue's language, in past tense, using the character names.\nMerge [Summary of earlier events] (if present) and the conversation turns above into one chronological summary of 1-3 compact paragraphs, compressing older minor beats harder than recent ones. Summarize only what actually happened in [Summary of earlier events] and the conversation turns - never copy background history from the character card or world info.\n\nKeep: timeline and location shifts, relationship changes, promises, secrets learned, conflicts, injuries, key items, lasting outfit changes, and intimate acts.\nDrop: small talk, repeated gestures, atmosphere.\nFormat: output only plain summary prose in direct everyday words, with no headings, bullets, quotes, em dashes, commentary, or euphemisms/censorship for sex or violence."
         }
       },
       {

@@ -11,11 +11,11 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
     private const double ChatColumnWidth = ChatWidth + 32;
     private const double AvatarSize = 40;
 
-    // Matches the small header action buttons so hiding message tools while streaming never shifts the feed.
+    // Matches the small header action buttons so the author line and tools share a stable 28px band.
     private const double MessageHeaderHeight = 28;
 
-    // Reserves the avatar's top offset, height, gap and token caption (2 + 40 + 4 + 16) before tokens are counted.
-    private const double AuthorColumnHeight = 62;
+    // Reserves the avatar height, gap and token caption (40 + 2 + 16) before tokens are counted.
+    private const double AuthorColumnHeight = 58;
 
     public static string ViewKey => "chatai.chat";
 
@@ -126,7 +126,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
             .SetWindowSize(ChatController.WindowSize)
             .SetLoadingLook(UIItemsLoadingLook.Indicator)
             .AnchorToEnd()
-            .SetSpacing(16)
+            .SetSpacing(12)
             .SetPadding(UIResponsive<UIThickness>.Create(UIThickness.Symmetric(12, 12), xl: UIThickness.Symmetric(16, 12)))
             .SetHeight(UILayoutLength.Fill())
             .SetTextSelectable(true)
@@ -139,17 +139,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
             .SetRow(1, UIGridUnit.Auto())
             .AddRow(UIGridUnit.Star())
             .AddChild(CreateAuthorColumn().SetPlacement(1, 1, 1, 2))
-            .AddChild(UILayout.Ends(
-                    new TextComponent().BindTitle<ChatMessageItem>(static x => x.Author, UIBindingScope.Relative).AsSubtitle(),
-                    ItemAction<ChatMessageItem>(UIIconButtons.Edit(), static x => x.ToolsVisibility, nameof(ChatController.EditAsync), "messageId"),
-                    CreateMessageMenu(),
-                    ItemAction<ChatMessageItem>(UIIconButtons.Done(), static x => x.EditorVisibility, nameof(ChatController.SaveEditAsync), "messageId"),
-                    ItemAction<ChatMessageItem>(UIIconButtons.Cancel(), static x => x.EditorVisibility, nameof(ChatController.CancelEditAsync), "messageId"),
-                    ItemAction<ChatMessageItem>(UIIconButtons.Delete(), static x => x.EditorVisibility, nameof(ChatController.AskDeleteAsync), "messageId")
-                )
-                .SetMinHeight(UILayoutLength.Absolute(MessageHeaderHeight))
-                .SetPlacement(2, 1, 23, 1)
-            )
+            .AddChild(CreateMessageHeader().SetPlacement(2, 1, 23, 1))
             .AddChild(UILayout.Stack(4,
                     CreateThought(),
                     CreateLoading(),
@@ -157,12 +147,11 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     CreateEditor(),
                     CreateMessageFooter()
                 )
-                .SetMargin(UIThickness.All(0, 4, 0, 0))
                 .SetPlacement(2, 2, 23, 1)
             );
 
     private static StackPanelComponent CreateAuthorColumn()
-        => UILayout.Stack(4,
+        => UILayout.Stack(2,
                 new ImageComponent()
                     .BindAccessibleName<ChatMessageItem>(static x => x.Author, UIBindingScope.Relative)
                     .AsContent(ImageComponent.AccessibleNameProperty)
@@ -171,7 +160,6 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .SetShape(UIShape.Circle)
                     .SetWidth(UILayoutLength.Absolute(AvatarSize))
                     .SetHorizontalAlignment(UIAlignment.Center)
-                    .SetMargin(UIThickness.All(0, 2, 0, 0))
                     .OnClickWithItemKey(nameof(ChatController.OpenAuthorCardAsync), "messageId")
                     .BindClickable<ChatMessageItem>(static x => x.CanOpenAuthor, UIBindingScope.Relative)
                     .BindVisibility<ChatMessageItem>(static x => x.ActorAvatarVisibility, UIBindingScope.Relative),
@@ -183,7 +171,6 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .SetShape(UIShape.Circle)
                     .SetWidth(UILayoutLength.Absolute(AvatarSize))
                     .SetHorizontalAlignment(UIAlignment.Center)
-                    .SetMargin(UIThickness.All(0, 2, 0, 0))
                     .BindVisibility<ChatMessageItem>(static x => x.SceneAvatarVisibility, UIBindingScope.Relative),
                 new TextComponent()
                     .BindTitle<ChatMessageItem>(static x => x.TokenCount, UIBindingScope.Relative)
@@ -197,16 +184,31 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
             .SetMinHeight(UILayoutLength.Absolute(AuthorColumnHeight))
             .SetMargin(UIThickness.All(0, 0, 12, 0));
 
-    private static ButtonComponent ItemAction<TItem>(ButtonComponent button, Expression<Func<TItem, object?>> visibility, string command, string keyName)
+    private static ContainerComponent CreateMessageHeader()
+        => UILayout.Ends(
+                new TextComponent()
+                    .BindTitle<ChatMessageItem>(static x => x.Author, UIBindingScope.Relative)
+                    .AsSubtitle(),
+                HeaderButton(UIIconButtons.Edit(), static x => x.ToolsVisibility, nameof(ChatController.EditAsync))
+                    .BindEnabled<ChatMessageItem>(static x => x.ToolsEnabled, UIBindingScope.Relative),
+                CreateMessageMenu(),
+                HeaderButton(UIIconButtons.Done(), static x => x.EditorVisibility, nameof(ChatController.SaveEditAsync)),
+                HeaderButton(UIIconButtons.Cancel(), static x => x.EditorVisibility, nameof(ChatController.CancelEditAsync)),
+                HeaderButton(UIIconButtons.Delete(), static x => x.EditorVisibility, nameof(ChatController.AskDeleteAsync))
+            )
+            .SetMinHeight(UILayoutLength.Absolute(MessageHeaderHeight));
+
+    private static ButtonComponent HeaderButton(ButtonComponent button, Expression<Func<ChatMessageItem, object?>> visibility, string command)
         => button
             .SetSize(UISize.Small)
             .BindVisibility(visibility, UIBindingScope.Relative)
-            .OnClick(command, UIAction.ArgCurrentItemKey(keyName));
+            .OnClick(command, UIAction.ArgCurrentItemKey("messageId"));
 
     private static SplitButtonComponent CreateMessageMenu()
         => UIIconButtons.More()
             .SetSize(UISize.Small)
             .BindItems<ChatMessageItem>(static x => x.Actions, UIBindingScope.Relative)
+            .BindEnabled<ChatMessageItem>(static x => x.ToolsEnabled, UIBindingScope.Relative)
             .BindVisibility<ChatMessageItem>(static x => x.ToolsVisibility, UIBindingScope.Relative)
             .OnItemClick(nameof(ChatController.MessageActionAsync), UIAction.ArgCurrentItemKey("action"), UIAction.ArgParent<ChatMessageItem>("messageId", static x => x.Id));
 
@@ -257,6 +259,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
 
     private static ContainerComponent CreateMessageFooter()
         => new ContainerComponent()
+            .BindVisibility<ChatMessageItem>(static x => x.FooterVisibility, UIBindingScope.Relative)
             .AddChild(CreateRecords().SetPlacement(1, 1, 24, 1))
             .AddChild(CreateVariantBar().SetPlacement(1, 1, 24, 1));
 
@@ -286,9 +289,9 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                         .SetPlacement(1, 1, 23, 1)
                     )
                     .AddChild(UIButtons.Toolbar(
-                            ItemAction<ChatRecordItem>(UIIconButtons.Edit(), static x => x.ToolsVisibility, nameof(ChatController.EditRecordAsync), "recordId"),
-                            ItemAction<ChatRecordItem>(UIIconButtons.Done(), static x => x.EditorVisibility, nameof(ChatController.SaveRecordEditAsync), "recordId"),
-                            ItemAction<ChatRecordItem>(UIIconButtons.Cancel(), static x => x.EditorVisibility, nameof(ChatController.CancelRecordEditAsync), "recordId"),
+                            RecordAction(UIIconButtons.Edit(), static x => x.ToolsVisibility, nameof(ChatController.EditRecordAsync)),
+                            RecordAction(UIIconButtons.Done(), static x => x.EditorVisibility, nameof(ChatController.SaveRecordEditAsync)),
+                            RecordAction(UIIconButtons.Cancel(), static x => x.EditorVisibility, nameof(ChatController.CancelRecordEditAsync)),
                             UIIconButtons.Delete().SetSize(UISize.Small).OnClick(nameof(ChatController.DeleteRecordAsync), UIAction.ArgCurrentItemKey("recordId"))
                         )
                         .SetVerticalAlignment(UIAlignment.Start)
@@ -298,6 +301,12 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     )
                 )
             );
+
+    private static ButtonComponent RecordAction(ButtonComponent button, Expression<Func<ChatRecordItem, object?>> visibility, string command)
+        => button
+            .SetSize(UISize.Small)
+            .BindVisibility(visibility, UIBindingScope.Relative)
+            .OnClick(command, UIAction.ArgCurrentItemKey("recordId"));
 
     private static StackPanelComponent CreateVariantBar()
         => UILayout.Row(2,
@@ -353,27 +362,17 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
         ButtonComponent sendDraft = CreateSendDraftButton();
         ButtonComponent sendEmpty = CreateSendEmptyButton();
 
-        return new ContainerComponent()
-            .SetColumn(24, UIGridUnit.Auto())
-            .AddChild(UILayout.Row(4,
+        return UILayout.Ends(
+            UILayout.Row(0,
                     CreateGenerationButton().SetSize(UISize.Small).SetVerticalAlignment(UIAlignment.Center),
                     CreateChatsButton().SetSize(UISize.Small).SetVerticalAlignment(UIAlignment.Center),
                     CreateConnectionSelect()
                 )
-                .SetMinWidth(UILayoutLength.Absolute(0))
+                .SetMinWidth(UILayoutLength.Absolute(0)),
+            CreateExtrasMenu(),
+            UILayout.Row(0, sendDraft, sendEmpty, CreateStopButton(sendDraft, sendEmpty))
                 .SetVerticalAlignment(UIAlignment.Center)
-                .SetPlacement(1, 1, 23, 1)
-            )
-            .AddChild(UILayout.Row(4,
-                    CreateExtrasMenu(),
-                    sendDraft,
-                    sendEmpty,
-                    CreateStopButton(sendDraft, sendEmpty)
-                )
-                .SetVerticalAlignment(UIAlignment.Center)
-                .SetMargin(UIThickness.All(8, 0, 0, 0))
-                .SetPlacement(24, 1, 1, 1)
-            );
+        );
     }
 
     private static SelectComponent CreateConnectionSelect()
