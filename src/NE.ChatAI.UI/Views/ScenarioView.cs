@@ -8,6 +8,8 @@ namespace NE.ChatAI.Views;
 
 internal sealed class ScenarioView : ShellView, IUIViewDefinition
 {
+    private const double TriggerDialogMinHeight = 400;
+
     private static readonly OptionItem[] TriggerKinds =
     [
         new() { Id = nameof(ScenarioTriggerKind.Manual), Title = "chatai.scenarios.trigger.manual" },
@@ -88,7 +90,7 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
                 static x => x.SheetTitle,
                 CreateTriggerSettings(),
                 icon: AppIcons.Outline(AppIcons.Scenarios),
-                width: UIColumnWidth.Form
+                width: UIColumnWidth.Reading
             ),
             UIDialogs.BoundForm<ScenarioController>(
                 ScenarioController.RenameDialogKey,
@@ -118,26 +120,27 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
             .OnChange(nameof(ScenarioController.SaveMetaAsync));
 
         return UILayout.Stack(16,
-            new SwitchComponent()
-                .SetTitle("chatai.scenarios.enabled")
-                .BindValue<ScenarioController>(static x => x.ScenarioEnabled)
-                .OnChange(nameof(ScenarioController.SaveMetaAsync)),
-            new SwitchComponent()
-                .SetTitle("chatai.scenarios.pinned")
-                .BindValue<ScenarioController>(static x => x.ScenarioPinned)
-                .OnChange(nameof(ScenarioController.SaveMetaAsync)),
-            triggerSelect,
-            UILayout.Stack(12,
-                    gateSwitch,
-                    UILayout.Stack(12,
-                            Number("chatai.scenarios.gate.chance", static x => x.GateChance, 1, ScenarioGate.DefaultChance, 5),
-                            Number("chatai.scenarios.gate.cooldown", static x => x.GateCooldown, 0, ScenarioGate.MaxTurns, 1),
-                            Number("chatai.scenarios.gate.min-turns", static x => x.GateMinTurns, 0, ScenarioGate.MaxTurns, 1)
-                        )
-                        .ShownWhen(gateSwitch)
-                )
-                .HiddenWhen(triggerSelect, nameof(ScenarioTriggerKind.Manual))
-        );
+                new SwitchComponent()
+                    .SetTitle("chatai.scenarios.enabled")
+                    .BindValue<ScenarioController>(static x => x.ScenarioEnabled)
+                    .OnChange(nameof(ScenarioController.SaveMetaAsync)),
+                new SwitchComponent()
+                    .SetTitle("chatai.scenarios.pinned")
+                    .BindValue<ScenarioController>(static x => x.ScenarioPinned)
+                    .OnChange(nameof(ScenarioController.SaveMetaAsync)),
+                triggerSelect,
+                UILayout.Stack(12,
+                        gateSwitch,
+                        UILayout.Stack(12,
+                                Number("chatai.scenarios.gate.chance", static x => x.GateChance, 1, ScenarioGate.DefaultChance, 5),
+                                Number("chatai.scenarios.gate.cooldown", static x => x.GateCooldown, 0, ScenarioGate.MaxTurns, 1),
+                                Number("chatai.scenarios.gate.min-turns", static x => x.GateMinTurns, 0, ScenarioGate.MaxTurns, 1)
+                            )
+                            .ShownWhen(gateSwitch)
+                    )
+                    .HiddenWhen(triggerSelect, nameof(ScenarioTriggerKind.Manual))
+            )
+            .SetMinHeight(UILayoutLength.Absolute(TriggerDialogMinHeight));
     }
 
     private static NumberInputComponent Number(string title, Expression<Func<ScenarioController, object?>> value, decimal min, decimal max, decimal step)
