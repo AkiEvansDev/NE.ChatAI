@@ -53,14 +53,26 @@ public readonly record struct BackendCapabilities(PromptMode PromptMode, bool Re
     }
 }
 
-/// <summary>How long a context is: the server's own when it can tell, or a number.</summary>
+/// <summary>How long a context is and how old history messages drop in grid-aligned batches once it fills up.</summary>
 public sealed record ContextLength
 {
+    /// <summary>Default context percentage at which old history messages start dropping.</summary>
+    public const int DefaultTrimPercent = 90;
+
+    /// <summary>Default grid-aligned batch size in history messages dropped at once.</summary>
+    public const int DefaultTrimBatch = 16;
+
     /// <summary>Ask the server for the active model's context window when supported.</summary>
     public bool Auto { get; init; } = true;
 
     /// <summary>The context in tokens when <see cref="Auto"/> is off, or the server cannot tell.</summary>
     public int Value { get; init; } = 8192;
+
+    /// <summary>Percentage of the resolved context window (<c>10..100</c>) at which old history messages start dropping.</summary>
+    public int TrimPercent { get; init; } = DefaultTrimPercent;
+
+    /// <summary>Grid-aligned batch size in history messages (<c>1..256</c>) dropped at once when <see cref="TrimPercent"/> is exceeded.</summary>
+    public int TrimBatch { get; init; } = DefaultTrimBatch;
 }
 
 /// <summary>

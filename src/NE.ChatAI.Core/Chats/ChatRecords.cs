@@ -30,6 +30,9 @@ public static class ChatRecords
 
     /// <summary>Projects <paramref name="messages"/> with every active non-stale record whose covered messages stand in <paramref name="messages"/>.</summary>
     public static IReadOnlyList<ChatProjectedTurn> Project(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ChatRecord> records)
+        => ProjectCore(messages, records, ignoreTagsFromAnchor: null, beforeAnchorId: null);
+
+    private static List<ChatProjectedTurn> ProjectCore(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ChatRecord> records, IReadOnlySet<string>? ignoreTagsFromAnchor, string? beforeAnchorId)
     {
         ArgumentNullException.ThrowIfNull(messages);
         ArgumentNullException.ThrowIfNull(records);
@@ -41,13 +44,20 @@ public static class ChatRecords
             return RawTurns(messages);
 
         Dictionary<string, int> indexById = ChatEditing.IndexMap(messages);
-        Dictionary<string, (int Anchor, int Span, int RecordIndex)>? latestByTag = SelectLatestActiveByTag(records, indexById, messages);
+        var cutoff = -1;
+        var hasCutoff = ignoreTagsFromAnchor is { Count: > 0 } && beforeAnchorId is not null && indexById.TryGetValue(beforeAnchorId, out cutoff);
+        IReadOnlyList<ChatRecord> effectiveRecords = hasCutoff ? FilterBeforeAnchor(records, indexById, messages, ignoreTagsFromAnchor!, cutoff) : records;
+
+        if (effectiveRecords.Count == 0)
+            return RawTurns(messages);
+
+        Dictionary<string, (int Anchor, int Span, int RecordIndex)>? latestByTag = SelectLatestActiveByTag(effectiveRecords, indexById, messages);
         List<(int First, int Last, int Order, ChatRecord Record)> replacements = [];
         Dictionary<int, List<ChatRecord>> insertions = [];
 
-        for (var i = 0; i < records.Count; i++)
+        for (var i = 0; i < effectiveRecords.Count; i++)
         {
-            ChatRecord record = records[i];
+            ChatRecord record = effectiveRecords[i];
 
             if (record.Stale)
                 continue;
@@ -97,7 +107,7 @@ public static class ChatRecords
             if (repCursor < replacements.Count && replacements[repCursor].First == i)
             {
                 (var first, var last, _, ChatRecord record) = replacements[repCursor];
-                turns.Add(new ChatProjectedTurn(new PromptMessage(record.Role, FormatRecordText(record), record.Thought, ExpandMacros: true), messages[first].Id, messages[last].Id, record.Id));
+                turns.Add(new ChatProjectedTurn(new PromptMessage(record.Role, FormatRecordText(record), record.Thought, ExpandMacros: true, Pinned: true), messages[first].Id, messages[last].Id, record.Id));
 
                 // Preserve active insertions anchored anywhere inside the summarized span rather than dropping interior anchors.
                 for (var k = first; k <= last; k++)
@@ -126,6 +136,27 @@ public static class ChatRecords
         }
 
         return turns;
+    }
+
+    private static IReadOnlyList<ChatRecord> FilterBeforeAnchor(IReadOnlyList<ChatRecord> records, Dictionary<string, int> indexById, IReadOnlyList<ChatMessage> messages, IReadOnlySet<string> ignoreTags, int cutoff)
+    {
+        List<ChatRecord>? filtered = null;
+
+        for (var i = 0; i < records.Count; i++)
+        {
+            ChatRecord record = records[i];
+            var omit = record.Tag is string tag
+                && ignoreTags.Contains(tag)
+                && TryResolveActiveAnchor(record, indexById, messages, out var anchor, out _)
+                && anchor >= cutoff;
+
+            if (omit)
+                filtered ??= ChatEditing.CopyPrefix(records, i);
+            else
+                filtered?.Add(record);
+        }
+
+        return filtered ?? records;
     }
 
     private static Dictionary<string, (int Anchor, int Span, int RecordIndex)>? SelectLatestActiveByTag(IReadOnlyList<ChatRecord> records, Dictionary<string, int> indexById, IReadOnlyList<ChatMessage> messages)
@@ -161,7 +192,9 @@ public static class ChatRecords
     {
         if (TryResolveRange(record, indexById, out var first, out var last))
         {
-            anchorIndex = last;
+            anchorIndex = record.After is string repAfterId && indexById.TryGetValue(repAfterId, out var repAfterIndex) && repAfterIndex >= last
+                ? repAfterIndex
+                : last;
             span = last - first;
             return true;
         }
@@ -217,12 +250,12 @@ public static class ChatRecords
     }
 
     /// <summary>Takes a slice of the projected (or raw) history: skipping <paramref name="skipStart"/> and <paramref name="skipEnd"/>, then keeping the last <paramref name="last"/> turns when positive.</summary>
-    public static ChatHistorySlice Slice(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ChatRecord> records, int skipStart, int skipEnd, int last, bool raw)
+    public static ChatHistorySlice Slice(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ChatRecord> records, int skipStart, int skipEnd, int last, bool raw, IReadOnlySet<string>? ignoreTagsFromAnchor = null, string? beforeAnchorId = null)
     {
         ArgumentNullException.ThrowIfNull(messages);
         ArgumentNullException.ThrowIfNull(records);
 
-        IReadOnlyList<ChatProjectedTurn> source = raw ? RawTurns(messages) : Project(messages, records);
+        List<ChatProjectedTurn> source = raw ? RawTurns(messages) : ProjectCore(messages, records, ignoreTagsFromAnchor, beforeAnchorId);
         var start = Math.Clamp(Math.Max(0, skipStart), 0, source.Count);
         var end = Math.Clamp(source.Count - Math.Max(0, skipEnd), start, source.Count);
 
@@ -251,7 +284,18 @@ public static class ChatRecords
             var first = ChatEditing.IndexOf(messages, range[0]);
             var last = ChatEditing.IndexOf(messages, range[^1]);
 
-            return first >= 0 && last >= first ? range[^1] : null;
+            if (first < 0 || last < first)
+                return null;
+
+            if (record.After is string repAfterId)
+            {
+                var repAfter = ChatEditing.IndexOf(messages, repAfterId);
+
+                if (repAfter >= last)
+                    return repAfterId;
+            }
+
+            return range[^1];
         }
 
         if (record.After is string afterId)
@@ -651,7 +695,7 @@ public static class ChatRecords
         return -1;
     }
 
-    /// <summary>Removes one record from the chat; its generation record stays, as the model call was made.</summary>
+    /// <summary>Removes one record from the chat (along with any active-branch backups sharing its tag); its generation record stays, as the model call was made.</summary>
     public static Chat Delete(Chat chat, string recordId)
     {
         ArgumentNullException.ThrowIfNull(chat);
@@ -661,8 +705,26 @@ public static class ChatRecords
         if (index < 0)
             return chat;
 
+        ChatRecord target = chat.Records[index];
         List<ChatRecord> records = [.. chat.Records];
         records.RemoveAt(index);
+
+        if (target.Tag is string tag && chat.Messages.Count > 0)
+        {
+            Dictionary<string, int> indexById = ChatEditing.IndexMap(chat.Messages);
+
+            if (TryResolveActiveAnchor(target, indexById, chat.Messages, out _, out _))
+            {
+                for (var i = records.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals(records[i].Tag, tag, StringComparison.Ordinal)
+                        && TryResolveActiveAnchor(records[i], indexById, chat.Messages, out _, out _))
+                    {
+                        records.RemoveAt(i);
+                    }
+                }
+            }
+        }
 
         return chat with { Records = records };
     }
@@ -682,8 +744,9 @@ public static class ChatRecords
             if (record.Stale)
                 continue;
 
-            var hit = (TryResolveRange(record, indexById, out var first, out var last) && first <= editedAt && editedAt <= last)
-                || (record.After is string afterId && indexById.TryGetValue(afterId, out var afterIndex) && afterIndex == editedAt && IsVariantActive(record, messages[editedAt]));
+            var hit = TryResolveRange(record, indexById, out var first, out var last)
+                ? first <= editedAt && editedAt <= last
+                : record.After is string afterId && indexById.TryGetValue(afterId, out var afterIndex) && afterIndex == editedAt && IsVariantActive(record, messages[editedAt]);
 
             if (!hit)
                 continue;
@@ -711,23 +774,36 @@ public static class ChatRecords
         {
             ChatRecord record = records[i];
 
-            if (TryResolveRange(record, indexById, out var first, out var last) && first <= deletedAt && deletedAt <= last)
+            if (TryResolveRange(record, indexById, out var first, out var last))
             {
-                changed ??= ChatEditing.CopyPrefix(records, i);
+                if (first <= deletedAt && deletedAt <= last)
+                {
+                    changed ??= ChatEditing.CopyPrefix(records, i);
 
-                if (first == last)
-                    continue;
+                    if (first == last)
+                        continue;
 
-                var shrunkLast = deletedAt == last ? last - 1 : last;
+                    var shrunkLast = deletedAt == last ? last - 1 : last;
 
-                if (HasIntactRangeBackup(records, indexById, record.Tag, shrunkLast))
-                    continue;
+                    if (HasIntactRangeBackup(records, indexById, record.Tag, shrunkLast))
+                        continue;
 
-                changed.Add(deletedAt == first
-                    ? record with { Replaces = [before[first + 1].Id, before[last].Id], Stale = true }
-                    : deletedAt == last
-                        ? record with { Replaces = [before[first].Id, before[last - 1].Id], Stale = true }
-                        : record with { Stale = true });
+                    var nextAfter = ClampReplacementAfter(record.After, survivingIds, after);
+                    changed.Add(deletedAt == first
+                        ? record with { Replaces = [before[first + 1].Id, before[last].Id], After = nextAfter, Stale = true }
+                        : deletedAt == last
+                            ? record with { Replaces = [before[first].Id, before[last - 1].Id], After = nextAfter, Stale = true }
+                            : record with { After = nextAfter, Stale = true });
+                }
+                else if (record.After is string repAfterId && !survivingIds.Contains(repAfterId))
+                {
+                    changed ??= ChatEditing.CopyPrefix(records, i);
+                    changed.Add(record with { After = after[^1].Id });
+                }
+                else
+                {
+                    changed?.Add(record);
+                }
             }
             else if (record.After is string afterId && indexById.TryGetValue(afterId, out var afterIndex) && afterIndex == deletedAt)
             {
@@ -766,6 +842,9 @@ public static class ChatRecords
 
         return false;
     }
+
+    private static string? ClampReplacementAfter(string? afterId, HashSet<string> survivingIds, IReadOnlyList<ChatMessage> after)
+        => afterId is null ? null : survivingIds.Contains(afterId) ? afterId : after[^1].Id;
 
     private static bool ReferencesSurvive(ChatRecord record, HashSet<string> survivingIds)
     {
@@ -826,14 +905,23 @@ public static class ChatRecords
             {
                 if (last < cutoff)
                 {
-                    changed?.Add(record);
+                    if (record.After is string repAfterId && !survivingIds.Contains(repAfterId))
+                    {
+                        changed ??= ChatEditing.CopyPrefix(records, i);
+                        changed.Add(record with { After = after[^1].Id });
+                    }
+                    else
+                    {
+                        changed?.Add(record);
+                    }
+
                     continue;
                 }
 
                 changed ??= ChatEditing.CopyPrefix(records, i);
 
                 if (first < keptCount && !HasIntactRangeBackup(records, indexById, record.Tag, cutoff - 1))
-                    changed.Add(record with { Replaces = [before[first].Id, after[Math.Min(last, keptCount - 1)].Id], Stale = true });
+                    changed.Add(record with { Replaces = [before[first].Id, after[Math.Min(last, keptCount - 1)].Id], After = ClampReplacementAfter(record.After, survivingIds, after), Stale = true });
             }
             else if (record.After is string afterId && indexById.TryGetValue(afterId, out var afterIndex))
             {
@@ -878,9 +966,9 @@ public static class ChatRecords
                     continue;
 
                 if (last <= upToAt)
-                    kept.Add(record);
+                    kept.Add(record.After is string repAfterId && !survivingIds.Contains(repAfterId) ? record with { After = lastKeptId } : record);
                 else if (!HasIntactRangeBackup(records, indexById, record.Tag, upToAt))
-                    kept.Add(record with { Replaces = [before[first].Id, lastKeptId], Stale = true });
+                    kept.Add(record with { Replaces = [before[first].Id, lastKeptId], After = record.After is null ? null : lastKeptId, Stale = true });
             }
             else if (record.After is string afterId && indexById.TryGetValue(afterId, out var afterIndex))
             {

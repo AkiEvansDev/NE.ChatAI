@@ -136,10 +136,10 @@ public sealed record ChatRecord
     /// <summary>Optional tag grouping records of one kind (<see cref="ChatRecords.MaxActivePerTag"/> active anchors kept, latest projected).</summary>
     public string? Tag { get; init; }
 
-    /// <summary>The first and last message ids of the range sent as this record; <c>null</c> when <see cref="After"/> is set.</summary>
+    /// <summary>The first and last message ids of the range sent as this record; <c>null</c> for an insertion record.</summary>
     public IReadOnlyList<string>? Replaces { get; init; }
 
-    /// <summary>The id of the message this record is sent immediately after; <c>null</c> when <see cref="Replaces"/> is set.</summary>
+    /// <summary>The message id this record stands after in the feed (and is sent after when <see cref="Replaces"/> is <c>null</c>).</summary>
     public string? After { get; init; }
 
     /// <summary>Zero-based variant index of the <see cref="After"/> message this record belongs to; <c>null</c> when unscoped to a variant.</summary>

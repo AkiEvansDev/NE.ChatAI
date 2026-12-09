@@ -536,6 +536,8 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
 
     private bool HasEmptyWiredSlice(string writerNodeId)
     {
+        UINodeNetwork? network = null;
+
         lock (_sync)
         {
             var hasWiredSlice = false;
@@ -552,12 +554,84 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
 
                 hasWiredSlice = true;
 
-                if (!_slicesByNode.TryGetValue(edge.FromNode, out MessageSlice? slice) || slice.FirstMessageId is not null)
+                if (_slicesByNode.TryGetValue(edge.FromNode, out MessageSlice? slice))
+                {
+                    if (slice.FirstMessageId is not null)
+                        return false;
+
+                    continue;
+                }
+
+                network ??= _network ??= ScenarioCatalog.Resolve(this).Materialize(Document);
+
+                if (!IsUninitializedMessagesNodeEmpty(network, edge.FromNode))
                     return false;
             }
 
             return hasWiredSlice;
         }
+    }
+
+    private bool IsUninitializedMessagesNodeEmpty(UINodeNetwork network, string nodeId)
+    {
+        for (var i = 0; i < network.Nodes.Length; i++)
+        {
+            if (string.Equals(network.Nodes[i].Id, nodeId, StringComparison.Ordinal) && network.Nodes[i].Node is MessagesNode messages)
+            {
+                (IReadOnlySet<string>? overwrittenTags, var beforeAnchorId) = ResolveOverwrittenReplacementsCore(network);
+                return ChatRecords.Slice(Chat.Messages, Chat.Records, messages.SkipStart, messages.SkipEnd, messages.Last, messages.Raw, overwrittenTags, beforeAnchorId).FirstMessageId is null;
+            }
+        }
+
+        return false;
+    }
+
+    private (IReadOnlySet<string>? Tags, string? AnchorId) ResolveOverwrittenReplacementsCore(UINodeNetwork network)
+    {
+        if (Chat.Messages.Count == 0)
+            return (null, null);
+
+        HashSet<string>? tags = null;
+
+        for (var i = 0; i < network.Nodes.Length; i++)
+        {
+            UINodeInstance instance = network.Nodes[i];
+
+            if (instance.Node is ReplaceRecordNode && ResolveWriterTag(network, instance) is string tag)
+            {
+                tags ??= [with(StringComparer.Ordinal)];
+                _ = tags.Add(tag);
+            }
+        }
+
+        return tags is null ? (null, null) : (tags, Chat.Messages[^1].Id);
+    }
+
+    private static string? ResolveWriterTag(UINodeNetwork network, UINodeInstance instance)
+    {
+        string? direct;
+
+        if (instance.Node is InsertRecordNode insert)
+            direct = insert.Tag;
+        else if (instance.Node is ReplaceRecordNode replace)
+            direct = replace.Tag;
+        else
+            return null;
+
+        for (var i = 0; i < network.Connections.Length; i++)
+        {
+            UINodeConnection connection = network.Connections[i];
+
+            if (string.Equals(connection.To.Id, instance.Id, StringComparison.Ordinal)
+                && string.Equals(connection.ToPin, nameof(InsertRecordNode.Tag), StringComparison.Ordinal))
+            {
+                return connection.From.Node is TextNode textNode && !string.IsNullOrWhiteSpace(textNode.Value)
+                    ? textNode.Value.Trim()
+                    : null;
+            }
+        }
+
+        return string.IsNullOrWhiteSpace(direct) ? null : direct.Trim();
     }
 
     public (DraftWriteMode? Mode, bool Direct) ResolveDraftTarget(string modelNodeId)
@@ -656,11 +730,10 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
 
                 if (string.Equals(target.Type, ReplaceRecordNode.NodeKey, StringComparison.Ordinal) || string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal))
                 {
-                    if (FindSliceAnchorForWriter(target.Id) is string sliceEnd)
+                    if (string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal) && FindSliceAnchorForWriter(target.Id) is string sliceEnd)
                         return sliceEnd;
 
-                    if (string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal))
-                        return Chat.Messages[^1].Id;
+                    return Chat.Messages[^1].Id;
                 }
 
                 if (visited.Add(target.Id))
@@ -690,6 +763,19 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
         }
 
         return null;
+    }
+
+    public (IReadOnlySet<string>? Tags, string? AnchorId) ResolveOverwrittenReplacements()
+    {
+        if (Chat.Messages.Count == 0)
+            return (null, null);
+
+        UINodeNetwork network;
+
+        lock (_sync)
+            network = _network ??= ScenarioCatalog.Resolve(this).Materialize(Document);
+
+        return ResolveOverwrittenReplacementsCore(network);
     }
 
     public string? ResolveOverwrittenAnchor(string? tag)
@@ -731,35 +817,11 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
         return earliestAnchorId;
     }
 
-    private static string? ResolveWriterTag(UINodeNetwork network, UINodeInstance instance)
-    {
-        string? direct;
-
-        if (instance.Node is InsertRecordNode insert)
-            direct = insert.Tag;
-        else if (instance.Node is ReplaceRecordNode replace)
-            direct = replace.Tag;
-        else
-            return null;
-
-        for (var i = 0; i < network.Connections.Length; i++)
-        {
-            UINodeConnection connection = network.Connections[i];
-
-            if (string.Equals(connection.To.Id, instance.Id, StringComparison.Ordinal)
-                && string.Equals(connection.ToPin, nameof(InsertRecordNode.Tag), StringComparison.Ordinal))
-            {
-                return connection.From.Node is TextNode textNode && !string.IsNullOrWhiteSpace(textNode.Value)
-                    ? textNode.Value.Trim()
-                    : null;
-            }
-        }
-
-        return string.IsNullOrWhiteSpace(direct) ? null : direct.Trim();
-    }
-
     private string? ResolveWriterAnchor(UINodeNetwork network, UINodeInstance writer)
     {
+        if (writer.Node is ReplaceRecordNode)
+            return Chat.Messages.Count > 0 ? Chat.Messages[^1].Id : null;
+
         for (var i = 0; i < network.Connections.Length; i++)
         {
             UINodeConnection connection = network.Connections[i];
@@ -886,7 +948,11 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
             History = projectedHistory
         };
 
-        BuiltPrompt built = await Clients.BuildPromptWithFallbackAsync(spec, profile.Connection, profile.EffectiveFormat, contextLength, profile.Samplers.ReplyLength, backend, model, cancellationToken).ConfigureAwait(false);
+        ConnectionProfile untrimmed = profile.Connection with
+        {
+            ContextLength = profile.Connection.ContextLength with { TrimPercent = 100, TrimBatch = 1 }
+        };
+        BuiltPrompt built = await Clients.BuildPromptWithFallbackAsync(spec, untrimmed, profile.EffectiveFormat, contextLength, profile.Samplers.ReplyLength, backend, model, cancellationToken).ConfigureAwait(false);
 
         return built.Tokens;
     }

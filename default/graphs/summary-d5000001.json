@@ -42,14 +42,10 @@
         "y": 800
       },
       {
-        "id": "messages",
+        "id": "history",
         "type": "chat.messages",
         "x": 0,
-        "y": 992,
-        "values": {
-          "SkipStart": 2,
-          "SkipEnd": 4
-        }
+        "y": 992
       },
       {
         "id": "instruction",
@@ -57,7 +53,7 @@
         "x": 0,
         "y": 1248,
         "values": {
-          "Value": "Stop roleplaying and ignore the roleplay format above. Write in the dialogue's language, in past tense, using the character names.\nMerge [Summary of earlier events] (if present) and the conversation turns above into one chronological summary of 1-3 compact paragraphs, compressing older minor beats harder than recent ones. Summarize only what actually happened in [Summary of earlier events] and the conversation turns - never copy background history from the character card or world info.\n\nKeep: timeline and location shifts, relationship changes, promises, secrets learned, conflicts, injuries, key items, lasting outfit changes, and intimate acts.\nDrop: small talk, repeated gestures, atmosphere.\nFormat: output only plain summary prose in direct everyday words, with no headings, bullets, quotes, em dashes, commentary, or euphemisms/censorship for sex or violence."
+          "Value": "Stop roleplaying and ignore the roleplay format above. Write in the dialogue's language, in past tense, using the character names.\nYou are given the full chat history for context and continuity. Merge [Summary of earlier events] (if present) and all turns between the opening 2 messages and the final 4 messages into one thorough, detailed multi-paragraph chronological summary (do not re-summarize the final 4 messages, as they remain verbatim right after this summary, and never copy background history from the character card or world info).\n\nWrite in detail rather than compressing into a brief synopsis: preserve every scene, timeline and location shift, key dialogue exchange, shift in relationship or mood, promise, secret learned, conflict, injury, important item, lasting outfit change, and intimate act with concrete specifics. Omit only empty small talk and repeated minor gestures.\nFormat: output only plain multi-paragraph summary prose in direct everyday words, with no headings, bullets, quotes, em dashes, commentary, or euphemisms/censorship for sex or violence."
         }
       },
       {
@@ -78,6 +74,16 @@
           "ReplyLength": 2048,
           "OverrideTemperature": true,
           "Temperature": 0.65
+        }
+      },
+      {
+        "id": "messages",
+        "type": "chat.messages",
+        "x": 640,
+        "y": 992,
+        "values": {
+          "SkipStart": 2,
+          "SkipEnd": 4
         }
       },
       {
@@ -130,7 +136,7 @@
       },
       {
         "id": "e5",
-        "fromNode": "messages",
+        "fromNode": "history",
         "fromPin": "Slice",
         "toNode": "collector",
         "toPin": "Messages"

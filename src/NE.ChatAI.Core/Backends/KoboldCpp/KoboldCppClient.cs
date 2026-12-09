@@ -106,20 +106,34 @@ public sealed class KoboldCppClient : IChatBackend
             TokenCountTimeout,
             async ct =>
             {
-                using ByteArrayContent content = JsonBody(new { prompt = text });
-                using HttpResponseMessage response = await _http.PostAsync(Endpoint("api/extra/tokencount"), content, ct).ConfigureAwait(false);
-
-                await SseReader.EnsureSuccessAsync(response, ct).ConfigureAwait(false);
+                Uri endpoint = Endpoint("api/extra/tokencount");
+                HttpResponseMessage response;
 
                 try
                 {
-                    ValueAnswer? answer = await response.Content.ReadFromJsonAsync<ValueAnswer>(Json, ct).ConfigureAwait(false);
-
-                    return answer?.Value ?? 0;
+                    using ByteArrayContent content = JsonBody(new { prompt = text });
+                    response = await _http.PostAsync(endpoint, content, ct).ConfigureAwait(false);
                 }
-                catch (JsonException exception)
+                catch (HttpRequestException exception) when (IsPrematureClose(exception) && !ct.IsCancellationRequested)
                 {
-                    throw new BackendException("The model server returned invalid JSON.", exception);
+                    using ByteArrayContent retryContent = JsonBody(new { prompt = text });
+                    response = await _http.PostAsync(endpoint, retryContent, ct).ConfigureAwait(false);
+                }
+
+                using (response)
+                {
+                    await SseReader.EnsureSuccessAsync(response, ct).ConfigureAwait(false);
+
+                    try
+                    {
+                        ValueAnswer? answer = await response.Content.ReadFromJsonAsync<ValueAnswer>(Json, ct).ConfigureAwait(false);
+
+                        return answer?.Value ?? 0;
+                    }
+                    catch (JsonException exception)
+                    {
+                        throw new BackendException("The model server returned invalid JSON.", exception);
+                    }
                 }
             },
             cancellationToken
@@ -133,6 +147,10 @@ public sealed class KoboldCppClient : IChatBackend
 
         return content;
     }
+
+    private static bool IsPrematureClose(HttpRequestException exception)
+        => exception.HttpRequestError == HttpRequestError.ResponseEnded
+            || exception.InnerException is HttpIOException { HttpRequestError: HttpRequestError.ResponseEnded };
 
     /// <inheritdoc />
     async IAsyncEnumerable<BackendDelta> IChatBackend.StreamAsync(BackendGenerateRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)

@@ -221,7 +221,8 @@ internal sealed class MessagesNode : IGraphNode
     public void Execute(UINodeRunContext context)
     {
         ScenarioRunScope scope = ScenarioRunScope.From(context);
-        ChatHistorySlice sliced = ChatRecords.Slice(scope.Chat.Messages, scope.Chat.Records, SkipStart, SkipEnd, Last, Raw);
+        (IReadOnlySet<string>? overwrittenTags, var beforeAnchorId) = scope.ResolveOverwrittenReplacements();
+        ChatHistorySlice sliced = ChatRecords.Slice(scope.Chat.Messages, scope.Chat.Records, SkipStart, SkipEnd, Last, Raw, overwrittenTags, beforeAnchorId);
         MessageSlice result = MessageSlice.From(sliced, scope.CharacterName, scope.UserName);
         scope.RememberSlice(context.NodeId, result);
         Slice = result;
@@ -788,10 +789,13 @@ internal sealed class CollectorNode : IGraphNode
         PromptTurn? instructionTurn = string.IsNullOrWhiteSpace(Instruction)
             ? null
             : new PromptTurn(PromptRole.User, PromptBlocks.Instruction, Instruction.Trim());
+        PromptPreset activePrompt = scope.ActiveProfile?.Prompt ?? new PromptPreset();
+        var hasTopContent = Prompt.Length > 0 || cleanCharacter is not null || Persona?.Persona is not null || World is { Articles.Count: > 0 };
 
         Blocks = new CollectedPrompt(new PromptSpec
         {
             SystemPrompt = Prompt,
+            Prompt = hasTopContent ? activePrompt : activePrompt with { ChatStart = string.Empty },
             Character = cleanCharacter,
             CharacterName = Character?.Name ?? scope.CharacterName,
             Persona = Persona?.Persona,
@@ -926,7 +930,8 @@ internal sealed class ModelCallNode : IGraphNodeAsync
         var impersonating = draftMode == DraftWriteMode.Continue;
         var continuingDraft = impersonating && scope.InitialDraft.Length > 0;
         var hasTopContent = Prompt.Spec.SystemPrompt.Length > 0 || Prompt.Spec.Character is not null || Prompt.Spec.Persona is not null || Prompt.Spec.Lore.Count > 0;
-        PromptPreset promptPreset = hasTopContent ? profile.Prompt : profile.Prompt with { ChatStart = string.Empty };
+        PromptPreset basePrompt = string.IsNullOrWhiteSpace(Connection) && scope.ActiveProfile is not null ? Prompt.Spec.Prompt : profile.Prompt;
+        PromptPreset promptPreset = hasTopContent ? basePrompt : basePrompt with { ChatStart = string.Empty };
         PromptTurn? instruction = Prompt.Spec.Instruction;
 
         if (impersonating && instruction is not null && instruction.Block == PromptBlocks.Instruction)
@@ -1221,12 +1226,14 @@ internal sealed class ReplaceRecordNode : IGraphNode
         }
 
         (var generationId, var thought) = scope.ResolveSourceGeneration(context.NodeId);
+        var invokedAtId = scope.Chat.Messages.Count > 0 ? scope.Chat.Messages[^1].Id : lastId;
         scope.StageRecord(new ChatRecord
         {
             Id = ChatLibrary.NewMessageId(),
             Scenario = scope.ScenarioId,
             Tag = string.IsNullOrWhiteSpace(Tag) ? null : Tag.Trim(),
             Replaces = [firstId, lastId],
+            After = invokedAtId,
             Role = Role,
             Text = cleaned,
             Template = string.IsNullOrWhiteSpace(Template) ? null : Template.Trim(),

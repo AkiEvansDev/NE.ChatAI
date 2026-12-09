@@ -573,7 +573,7 @@ internal abstract partial class ShellController
         if (_profile is null)
             return;
 
-        ConnectionProfile connection = _profile.Connection with { ContextLength = new ContextLength { Auto = ContextAuto, Value = (int)ContextValue } };
+        ConnectionProfile connection = _profile.Connection with { ContextLength = _profile.Connection.ContextLength with { Auto = ContextAuto, Value = (int)ContextValue } };
 
         await Data.Connections.WriteAsync(_profile.ConnectionId, connection, cancellationToken).ConfigureAwait(false);
         _profile = _profile with { Connection = connection };

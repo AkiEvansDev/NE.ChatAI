@@ -1,5 +1,8 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using NE.ChatAI.Chats;
@@ -97,15 +100,17 @@ public sealed class ApproximateTokenCounter : ITokenCounter
     }
 }
 
-/// <summary>Bounded in-memory cache of exact token counts keyed by text for the currently loaded model.</summary>
+/// <summary>Bounded in-memory cache of exact token counts keyed by SHA-256 text digest for the currently loaded model.</summary>
 public sealed class TokenCache
 {
+    /// <summary>Longest string length cached by digest; pathological multi-megabyte inputs bypass hashing.</summary>
+    public const int MaxCachedTextLength = 4 * 1024 * 1024;
+
     private const int MaxEntries = 20_000;
     private const int EvictBatch = 4_000;
-    private const int MaxCachedTextLength = 8_192;
 
-    private readonly Dictionary<string, int> _counts = [with(StringComparer.Ordinal)];
-    private readonly Queue<string> _order = new();
+    private readonly Dictionary<TextDigest, int> _counts = [];
+    private readonly Queue<TextDigest> _order = new();
     private readonly Lock _gate = new();
     private string? _model;
 
@@ -129,39 +134,63 @@ public sealed class TokenCache
 
     public bool TryGet(string text, out int tokens)
     {
+        ArgumentNullException.ThrowIfNull(text);
+
         if (text.Length > MaxCachedTextLength)
         {
             tokens = 0;
             return false;
         }
 
+        TextDigest key = DigestOf(text);
+
         lock (_gate)
-            return _counts.TryGetValue(text, out tokens);
+            return _counts.TryGetValue(key, out tokens);
+    }
+
+    private static TextDigest DigestOf(string text)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        _ = SHA256.HashData(MemoryMarshal.AsBytes(text.AsSpan()), hash);
+
+        return new TextDigest(
+            BinaryPrimitives.ReadUInt64LittleEndian(hash[..8]),
+            BinaryPrimitives.ReadUInt64LittleEndian(hash.Slice(8, 8)),
+            BinaryPrimitives.ReadUInt64LittleEndian(hash.Slice(16, 8)),
+            BinaryPrimitives.ReadUInt64LittleEndian(hash.Slice(24, 8)),
+            text.Length
+        );
     }
 
     public void Add(string text, int tokens)
     {
+        ArgumentNullException.ThrowIfNull(text);
+
         if (text.Length > MaxCachedTextLength)
             return;
 
+        TextDigest key = DigestOf(text);
+
         lock (_gate)
         {
-            if (_counts.ContainsKey(text))
+            if (_counts.ContainsKey(key))
             {
-                _counts[text] = tokens;
+                _counts[key] = tokens;
                 return;
             }
 
             if (_counts.Count >= MaxEntries)
             {
-                for (var i = 0; i < EvictBatch && _order.TryDequeue(out var oldest); i++)
+                for (var i = 0; i < EvictBatch && _order.TryDequeue(out TextDigest oldest); i++)
                     _ = _counts.Remove(oldest);
             }
 
-            _counts[text] = tokens;
-            _order.Enqueue(text);
+            _counts[key] = tokens;
+            _order.Enqueue(key);
         }
     }
+
+    private readonly record struct TextDigest(ulong A, ulong B, ulong C, ulong D, int Length);
 }
 
 /// <summary>The model's own counts through <paramref name="count"/>, each text asked once while <paramref name="cache"/> keeps it.</summary>

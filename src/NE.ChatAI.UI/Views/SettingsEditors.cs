@@ -179,6 +179,10 @@ internal static class SettingsEditors
                 contextAuto,
                 Number("chatai.generation.context.length", static x => x.Connection.Draft.ContextValue, SettingsController.ConnectionKind, 512, 1048576, 1024)
                     .HiddenWhen(contextAuto),
+                UIForm.Row(
+                    Number("chatai.settings.connection.trim-percent", static x => x.Connection.Draft.ContextTrimPercent, SettingsController.ConnectionKind, 10, 100, 2),
+                    Number("chatai.settings.connection.trim-batch", static x => x.Connection.Draft.ContextTrimBatch, SettingsController.ConnectionKind, 2, 256, 2)
+                ),
                 BoundSelect("chatai.generation.format", static x => x.FormatOptions, static x => x.Connection.Draft.Instruct, SettingsController.ConnectionKind)
                     .HiddenWhen(backend, nameof(BackendKind.OpenAIChat)),
                 BoundSelect("chatai.generation.system-prompt", static x => x.SystemPromptOptions, static x => x.Connection.Draft.SystemPrompt, SettingsController.ConnectionKind),

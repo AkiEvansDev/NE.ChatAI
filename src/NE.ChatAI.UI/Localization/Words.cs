@@ -182,6 +182,8 @@ internal static class Words
         ["chatai.settings.connection.extended-samplers.description"] = "Передавать min_p, top_k и штраф за повтор (OpenRouter, локальные серверы).",
         ["chatai.settings.connection.supports-thinking"] = "Управление обдумыванием",
         ["chatai.settings.connection.supports-thinking.description"] = "Разблокирует переключатель обдумывания для думающих моделей.",
+        ["chatai.settings.connection.trim-percent"] = "Порог сброса истории, %",
+        ["chatai.settings.connection.trim-batch"] = "Шаг сброса, сообщений",
 
         ["chatai.settings.general"] = "Общие",
         ["chatai.settings.general.message-background"] = "Фон у сообщений в чате",
@@ -713,6 +715,8 @@ internal static class Words
         ["chatai.settings.connection.extended-samplers.description"] = "Send min_p, top_k and repetition penalty (OpenRouter, local servers).",
         ["chatai.settings.connection.supports-thinking"] = "Reasoning control",
         ["chatai.settings.connection.supports-thinking.description"] = "Enables the thinking switch for reasoning models.",
+        ["chatai.settings.connection.trim-percent"] = "History trim threshold, %",
+        ["chatai.settings.connection.trim-batch"] = "History trim batch, messages",
 
         ["chatai.settings.general"] = "General",
         ["chatai.settings.general.message-background"] = "Background on chat messages",

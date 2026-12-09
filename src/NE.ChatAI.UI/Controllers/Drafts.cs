@@ -39,6 +39,12 @@ internal sealed partial class ConnectionDraft : RecursiveObservable, IDocumentDr
     public partial decimal ContextValue { get; set; } = 8192;
 
     [RecursiveMember]
+    public partial decimal ContextTrimPercent { get; set; } = ContextLength.DefaultTrimPercent;
+
+    [RecursiveMember]
+    public partial decimal ContextTrimBatch { get; set; } = ContextLength.DefaultTrimBatch;
+
+    [RecursiveMember]
     public partial string? Instruct { get; set; }
 
     [RecursiveMember]
@@ -61,6 +67,8 @@ internal sealed partial class ConnectionDraft : RecursiveObservable, IDocumentDr
         SupportsThinking = connection.SupportsThinking;
         ContextAuto = connection.ContextLength.Auto;
         ContextValue = connection.ContextLength.Value;
+        ContextTrimPercent = Math.Clamp(connection.ContextLength.TrimPercent, 10, 100);
+        ContextTrimBatch = Math.Clamp(connection.ContextLength.TrimBatch, 1, 256);
         Instruct = connection.Instruct;
         SystemPrompt = connection.SystemPrompt;
         Prompt = connection.Prompt;
@@ -85,7 +93,13 @@ internal sealed partial class ConnectionDraft : RecursiveObservable, IDocumentDr
             Model = trimmedModel.Length == 0 ? null : trimmedModel,
             ExtendedSamplers = ExtendedSamplers,
             SupportsThinking = SupportsThinking,
-            ContextLength = new ContextLength { Auto = ContextAuto, Value = (int)ContextValue },
+            ContextLength = new ContextLength
+            {
+                Auto = ContextAuto,
+                Value = (int)ContextValue,
+                TrimPercent = Math.Clamp((int)ContextTrimPercent, 10, 100),
+                TrimBatch = Math.Clamp((int)ContextTrimBatch, 1, 256)
+            },
             Instruct = Instruct,
             SystemPrompt = SystemPrompt,
             Prompt = Prompt,

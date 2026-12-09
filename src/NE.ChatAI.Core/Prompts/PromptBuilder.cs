@@ -9,8 +9,8 @@ using NE.ChatAI.Chats;
 
 namespace NE.ChatAI.Prompts;
 
-/// <summary>A message of the history as the prompt reads it: who wrote it, its words, the thought before them, and whether macros in its text expand.</summary>
-public sealed record PromptMessage(MessageRole Role, string Text, string? Thought = null, bool ExpandMacros = false);
+/// <summary>A message of the history as the prompt reads it: who wrote it, its words, the thought before them, whether macros expand, and whether replacement summaries stay pinned ahead of head trimming.</summary>
+public sealed record PromptMessage(MessageRole Role, string Text, string? Thought = null, bool ExpandMacros = false, bool Pinned = false);
 
 /// <summary>One logical turn of an assembled prompt: its role, the block it counts under, its words, and who speaks it.</summary>
 public sealed record PromptTurn(PromptRole Role, string Block, string Text, string? Speaker = null);
@@ -104,8 +104,8 @@ public static class PromptBuilder
         ["mesExamplesRaw"] = PromptBlocks.Examples
     };
 
-    /// <summary>Assembles <paramref name="spec"/> within <c>contextLength - replyLength</c> tokens and counts each block through <paramref name="counter"/>.</summary>
-    public static async Task<BuiltPrompt> BuildAsync(PromptSpec spec, ModelFormat? format, int contextLength, int replyLength, ITokenCounter counter, CancellationToken cancellationToken)
+    /// <summary>Assembles <paramref name="spec"/> within the trimmed context budget and counts each block through <paramref name="counter"/>.</summary>
+    public static async Task<BuiltPrompt> BuildAsync(PromptSpec spec, ModelFormat? format, int contextLength, int replyLength, ITokenCounter counter, CancellationToken cancellationToken, int trimPercent = 100, int trimBatch = 1)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(counter);
@@ -165,26 +165,10 @@ public static class PromptBuilder
         var continuationTokens = Math.Max(0, openingTokens - bareOpeningTokens);
         var openingMarkerTokens = Math.Min(openingTokens, bareOpeningTokens);
 
-        var room = contextLength - replyLength - topTokens - loreTokens - noteTokens - postTokens - instructionTokens - openingTokens;
-        List<KeptMessage> kept = [];
-        var historyTokens = 0;
-
-        for (var i = spec.History.Count - 1; i >= 0; i--)
-        {
-            PromptMessage message = spec.History[i];
-            PromptRole role = RoleOf(message);
-            var speaker = SpeakerOf(message.Role, characterName, userName);
-            var body = HistoryText(spec, effectiveFormat, message, names, includeNames ? speaker : null);
-            var tokens = await counter.CountAsync(effectiveFormat is null ? body : effectiveFormat.Turn(role, body), cancellationToken).ConfigureAwait(false);
-
-            if (historyTokens + tokens > room)
-                break;
-
-            kept.Add(new KeptMessage(role, speaker, body));
-            historyTokens += tokens;
-        }
-
-        kept.Reverse();
+        var clampedPercent = Math.Clamp(trimPercent, 10, 100);
+        var promptCeiling = Math.Min(contextLength - replyLength, (int)((long)contextLength * clampedPercent / 100));
+        var room = promptCeiling - topTokens - loreTokens - noteTokens - postTokens - instructionTokens - openingTokens;
+        (List<KeptMessage> kept, var historyTokens) = await SelectHistoryAsync(spec, effectiveFormat, includeNames, characterName, userName, names, room, Math.Clamp(trimBatch, 1, 256), counter, cancellationToken).ConfigureAwait(false);
 
         var noteAt = NoteInsertionIndex(kept.Count, spec.NotePlacement.Depth);
         IReadOnlyList<PromptTurn> turns = AssembleTurns(top, kept, historyLore, notes, spec.NotePlacement.Role, noteAt, postText, formattedInstruction, continuationTurn, spec.ReplyRole, replySpeaker);
@@ -285,6 +269,106 @@ public static class PromptBuilder
             ? $"{speaker}: {text.TrimStart(' ')}"
             : text;
 
+    private static async Task<(List<KeptMessage> Kept, int Tokens)> SelectHistoryAsync(PromptSpec spec, ModelFormat? effectiveFormat, bool includeNames, string characterName, string userName, Dictionary<string, string> names, int room, int trimBatch, ITokenCounter counter, CancellationToken cancellationToken)
+    {
+        if (room <= 0 || spec.History.Count == 0)
+            return ([], 0);
+
+        List<IndexedTurn> pinned = [];
+        var pinnedTokens = 0;
+        var totalUnpinned = 0;
+
+        for (var i = spec.History.Count - 1; i >= 0; i--)
+        {
+            if (!spec.History[i].Pinned)
+            {
+                totalUnpinned++;
+                continue;
+            }
+
+            (KeptMessage formatted, var tokens) = await MeasureHistoryMessageAsync(spec, effectiveFormat, includeNames, characterName, userName, names, spec.History[i], counter, cancellationToken).ConfigureAwait(false);
+
+            if (pinnedTokens + tokens > room)
+                break;
+
+            pinned.Add(new IndexedTurn(i, formatted, tokens));
+            pinnedTokens += tokens;
+        }
+
+        List<IndexedTurn> unpinned = [];
+        var unpinnedTokens = 0;
+        var remainingRoom = room - pinnedTokens;
+
+        for (var i = spec.History.Count - 1; i >= 0; i--)
+        {
+            if (spec.History[i].Pinned)
+                continue;
+
+            (KeptMessage formatted, var tokens) = await MeasureHistoryMessageAsync(spec, effectiveFormat, includeNames, characterName, userName, names, spec.History[i], counter, cancellationToken).ConfigureAwait(false);
+
+            if (unpinnedTokens + tokens > remainingRoom)
+                break;
+
+            unpinned.Add(new IndexedTurn(i, formatted, tokens));
+            unpinnedTokens += tokens;
+        }
+
+        // Never let an oversized old summary starve out the very latest message of the chat.
+        if (pinned.Count > 0 && totalUnpinned > 0 && unpinned.Count == 0)
+            return await SelectTailWithoutPinsAsync(spec, effectiveFormat, includeNames, characterName, userName, names, room, trimBatch, counter, cancellationToken).ConfigureAwait(false);
+
+        var firstFitUnpinned = totalUnpinned - unpinned.Count;
+
+        if (firstFitUnpinned > 0 && trimBatch > 1)
+        {
+            var snapped = (firstFitUnpinned + trimBatch - 1) / trimBatch * trimBatch;
+
+            if (snapped < totalUnpinned)
+            {
+                var targetKept = totalUnpinned - snapped;
+
+                while (unpinned.Count > targetKept)
+                {
+                    var last = unpinned.Count - 1;
+                    unpinnedTokens -= unpinned[last].Tokens;
+                    unpinned.RemoveAt(last);
+                }
+            }
+        }
+
+        if (pinned.Count == 0)
+        {
+            List<KeptMessage> ordered = [with(unpinned.Count)];
+
+            for (var i = unpinned.Count - 1; i >= 0; i--)
+                ordered.Add(unpinned[i].Message);
+
+            return (ordered, unpinnedTokens);
+        }
+
+        List<IndexedTurn> combined = [with(pinned.Count + unpinned.Count)];
+        combined.AddRange(pinned);
+        combined.AddRange(unpinned);
+        combined.Sort(static (left, right) => left.Index.CompareTo(right.Index));
+
+        List<KeptMessage> merged = [with(combined.Count)];
+
+        for (var i = 0; i < combined.Count; i++)
+            merged.Add(combined[i].Message);
+
+        return (merged, pinnedTokens + unpinnedTokens);
+    }
+
+    private static async Task<(KeptMessage Message, int Tokens)> MeasureHistoryMessageAsync(PromptSpec spec, ModelFormat? effectiveFormat, bool includeNames, string characterName, string userName, Dictionary<string, string> names, PromptMessage message, ITokenCounter counter, CancellationToken cancellationToken)
+    {
+        PromptRole role = RoleOf(message);
+        var speaker = SpeakerOf(message.Role, characterName, userName);
+        var body = HistoryText(spec, effectiveFormat, message, names, includeNames ? speaker : null);
+        var tokens = await counter.CountAsync(effectiveFormat is null ? body : effectiveFormat.Turn(role, body), cancellationToken).ConfigureAwait(false);
+
+        return (new KeptMessage(role, speaker, body), tokens);
+    }
+
     private static PromptRole RoleOf(PromptMessage message)
         => message.Role switch
         {
@@ -322,6 +406,49 @@ public static class PromptBuilder
             return $"<think>{thought}</think>{text}";
 
         return format.Thought.IsDefined ? $"{format.Thought.Prefix}{thought}{format.Thought.Suffix}{text}" : text;
+    }
+
+    private static async Task<(List<KeptMessage> Kept, int Tokens)> SelectTailWithoutPinsAsync(PromptSpec spec, ModelFormat? effectiveFormat, bool includeNames, string characterName, string userName, Dictionary<string, string> names, int room, int trimBatch, ITokenCounter counter, CancellationToken cancellationToken)
+    {
+        List<IndexedTurn> kept = [];
+        var historyTokens = 0;
+
+        for (var i = spec.History.Count - 1; i >= 0; i--)
+        {
+            (KeptMessage formatted, var tokens) = await MeasureHistoryMessageAsync(spec, effectiveFormat, includeNames, characterName, userName, names, spec.History[i], counter, cancellationToken).ConfigureAwait(false);
+
+            if (historyTokens + tokens > room)
+                break;
+
+            kept.Add(new IndexedTurn(i, formatted, tokens));
+            historyTokens += tokens;
+        }
+
+        var firstFit = spec.History.Count - kept.Count;
+
+        if (firstFit > 0 && trimBatch > 1)
+        {
+            var snapped = (firstFit + trimBatch - 1) / trimBatch * trimBatch;
+
+            if (snapped < spec.History.Count)
+            {
+                var targetKept = spec.History.Count - snapped;
+
+                while (kept.Count > targetKept)
+                {
+                    var last = kept.Count - 1;
+                    historyTokens -= kept[last].Tokens;
+                    kept.RemoveAt(last);
+                }
+            }
+        }
+
+        List<KeptMessage> ordered = [with(kept.Count)];
+
+        for (var i = kept.Count - 1; i >= 0; i--)
+            ordered.Add(kept[i].Message);
+
+        return (ordered, historyTokens);
     }
 
     private static int NoteInsertionIndex(int messageCount, int depth)
@@ -398,4 +525,6 @@ public static class PromptBuilder
     }
 
     private readonly record struct KeptMessage(PromptRole Role, string? Speaker, string Body);
+
+    private readonly record struct IndexedTurn(int Index, KeptMessage Message, int Tokens);
 }

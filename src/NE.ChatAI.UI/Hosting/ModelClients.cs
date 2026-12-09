@@ -203,6 +203,9 @@ internal sealed class ModelClients(IHttpClientFactory http, IServiceProvider? se
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(connection);
 
+        var trimPercent = connection.ContextLength.TrimPercent;
+        var trimBatch = connection.ContextLength.TrimBatch;
+
         if (backend is not null && connection.Address is Uri address && BackendCapabilities.Of(connection.Backend).SupportsServerTokenizer)
         {
             try
@@ -211,7 +214,7 @@ internal sealed class ModelClients(IHttpClientFactory http, IServiceProvider? se
                 cache.UseModel(model);
                 CachedTokenCounter counter = new(backend.CountTokensAsync, cache);
 
-                return await PromptBuilder.BuildAsync(spec, format, contextLength, replyLength, counter, cancellationToken).ConfigureAwait(false);
+                return await PromptBuilder.BuildAsync(spec, format, contextLength, replyLength, counter, cancellationToken, trimPercent, trimBatch).ConfigureAwait(false);
             }
             catch (HttpRequestException exception)
             {
@@ -219,7 +222,7 @@ internal sealed class ModelClients(IHttpClientFactory http, IServiceProvider? se
             }
         }
 
-        return await PromptBuilder.BuildAsync(spec, format, contextLength, replyLength, ApproximateTokenCounter.Instance, cancellationToken).ConfigureAwait(false);
+        return await PromptBuilder.BuildAsync(spec, format, contextLength, replyLength, ApproximateTokenCounter.Instance, cancellationToken, trimPercent, trimBatch).ConfigureAwait(false);
     }
 
     public static async Task<(IReadOnlyDictionary<string, int> PromptBlocks, int ReplyTokens, TokenCounts Counts)> FinalizeCountsAsync(IChatBackend? backend, ConnectionProfile connection, string rawReply, BuiltPrompt? prompt, TokenUsage? streamUsage, Action<HttpRequestException>? onFailure = null)
