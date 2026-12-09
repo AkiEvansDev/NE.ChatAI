@@ -943,7 +943,8 @@ internal sealed class ModelCallNode : IGraphNodeAsync
             Instruction = instruction,
             ReplySpeaker = impersonating && string.IsNullOrEmpty(Prompt.Spec.ReplySpeaker) ? scope.UserName : Prompt.Spec.ReplySpeaker,
             ReplyRole = impersonating ? PromptRole.User : Prompt.Spec.ReplyRole,
-            Continuation = continuingDraft ? scope.InitialDraft : Prompt.Spec.Continuation
+            Continuation = continuingDraft ? scope.InitialDraft : Prompt.Spec.Continuation,
+            IsolateTextPrefix = !impersonating
         };
 
         IChatBackend backend;

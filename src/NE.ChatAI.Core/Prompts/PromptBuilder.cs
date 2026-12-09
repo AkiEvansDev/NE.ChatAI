@@ -55,6 +55,9 @@ public sealed record PromptSpec
 
     /// <summary>A reply being continued, its words so far: the reply's turn opens with them, and the model goes on from there.</summary>
     public string? Continuation { get; init; }
+
+    /// <summary>Separates the rendered text opening from the main chat prompt so KV-cache slot managers swap slots instead of truncating the main chat cache.</summary>
+    public bool IsolateTextPrefix { get; init; }
 }
 
 /// <summary>The names the prompt's blocks are counted under — what the charts show.</summary>
@@ -138,7 +141,9 @@ public static class PromptBuilder
         var includeNames = spec.Prompt.IncludeNames || effectiveFormat?.NamesBehavior == NamesBehavior.Always;
         PromptTurn? formattedInstruction = instruction is null ? null : instruction with { Text = TurnText(includeNames, instruction.Role, instruction.Text, instruction.Speaker) };
 
-        var system = effectiveFormat is null ? top : effectiveFormat.SystemText(top);
+        var isolate = spec.IsolateTextPrefix && effectiveFormat is not null;
+        var isolatedTop = isolate && top.Length > 0 ? $"\n{top}" : top;
+        var system = effectiveFormat is null ? isolatedTop : effectiveFormat.SystemText(isolatedTop);
         var topTurn = system.Length == 0 ? string.Empty : effectiveFormat is null ? system : effectiveFormat.Turn(PromptRole.System, system);
         var loreTurn = historyLore.Length == 0 ? string.Empty : effectiveFormat is null ? historyLore : effectiveFormat.Turn(PromptRole.System, historyLore);
         var noteTurn = notes.Length == 0 ? string.Empty : effectiveFormat is null ? notes : effectiveFormat.Turn(spec.NotePlacement.Role, notes);
@@ -172,7 +177,7 @@ public static class PromptBuilder
 
         var noteAt = NoteInsertionIndex(kept.Count, spec.NotePlacement.Depth);
         IReadOnlyList<PromptTurn> turns = AssembleTurns(top, kept, historyLore, notes, spec.NotePlacement.Role, noteAt, postText, formattedInstruction, continuationTurn, spec.ReplyRole, replySpeaker);
-        var text = effectiveFormat is null ? string.Empty : AssembleText(effectiveFormat, topTurn, kept, loreTurn, noteTurn, noteAt, postTurn, instructionTurn, opening);
+        var text = effectiveFormat is null ? string.Empty : AssembleText(effectiveFormat, isolate, topTurn, kept, historyLore, notes, spec.NotePlacement.Role, noteAt, postText, formattedInstruction, opening);
 
         await CountContributionsAsync(blocks, contributions, counter, cancellationToken).ConfigureAwait(false);
 
@@ -491,25 +496,46 @@ public static class PromptBuilder
         return turns;
     }
 
-    private static string AssembleText(ModelFormat format, string topTurn, List<KeptMessage> kept, string loreTurn, string noteTurn, int noteAt, string postTurn, string instructionTurn, string opening)
+    private static string AssembleText(ModelFormat format, bool isolateFirstTurn, string topTurn, List<KeptMessage> kept, string historyLore, string notes, PromptRole noteRole, int noteAt, string postText, PromptTurn? instruction, string opening)
     {
         StringBuilder prompt = new(topTurn);
+        var needIsolation = isolateFirstTurn && topTurn.Length == 0;
         var firstOfModel = true;
 
         for (var i = 0; i <= kept.Count; i++)
         {
             if (i == noteAt)
-                _ = prompt.Append(loreTurn).Append(noteTurn);
+            {
+                AppendOptionalTurn(prompt, format, PromptRole.System, historyLore, ref needIsolation);
+                AppendOptionalTurn(prompt, format, noteRole, notes, ref needIsolation);
+            }
 
             if (i < kept.Count)
             {
                 KeptMessage message = kept[i];
-                _ = prompt.Append(format.Turn(message.Role, message.Body, firstOfModel && message.Role == PromptRole.Model));
+                var body = needIsolation ? $"\n{message.Body}" : message.Body;
+                needIsolation = false;
+                _ = prompt.Append(format.Turn(message.Role, body, firstOfModel && message.Role == PromptRole.Model));
                 firstOfModel &= message.Role != PromptRole.Model;
             }
         }
 
-        return prompt.Append(postTurn).Append(instructionTurn).Append(opening).ToString();
+        AppendOptionalTurn(prompt, format, PromptRole.System, postText, ref needIsolation);
+
+        if (instruction is not null)
+            AppendOptionalTurn(prompt, format, instruction.Role, instruction.Text, ref needIsolation);
+
+        return prompt.Append(opening).ToString();
+    }
+
+    private static void AppendOptionalTurn(StringBuilder prompt, ModelFormat format, PromptRole role, string text, ref bool needIsolation)
+    {
+        if (text.Length == 0)
+            return;
+
+        var body = needIsolation ? $"\n{text}" : text;
+        needIsolation = false;
+        _ = prompt.Append(format.Turn(role, body));
     }
 
     private static async Task CountContributionsAsync(Dictionary<string, int> blocks, Dictionary<string, StringBuilder> contributions, ITokenCounter counter, CancellationToken cancellationToken)

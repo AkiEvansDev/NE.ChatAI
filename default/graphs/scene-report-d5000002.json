@@ -9,12 +9,6 @@
   "sheet": {
     "nodes": [
       {
-        "id": "prompt",
-        "type": "chat.prompt",
-        "x": 352,
-        "y": 0
-      },
-      {
         "id": "persona",
         "type": "chat.persona",
         "x": 352,
@@ -116,83 +110,76 @@
     "edges": [
       {
         "id": "e1",
-        "fromNode": "prompt",
-        "fromPin": "Prompt",
-        "toNode": "collector",
-        "toPin": "Prompt"
-      },
-      {
-        "id": "e2",
         "fromNode": "persona",
         "fromPin": "Persona",
         "toNode": "collector",
         "toPin": "Persona"
       },
       {
-        "id": "e3",
+        "id": "e2",
         "fromNode": "character",
         "fromPin": "Character",
         "toNode": "collector",
         "toPin": "Character"
       },
       {
-        "id": "e4",
+        "id": "e3",
         "fromNode": "world",
         "fromPin": "World",
         "toNode": "collector",
         "toPin": "World"
       },
       {
-        "id": "e5",
+        "id": "e4",
         "fromNode": "previous",
         "fromPin": "Text",
         "toNode": "join",
         "toPin": "Values"
       },
       {
-        "id": "e6",
+        "id": "e5",
         "fromNode": "context",
         "fromPin": "Text",
         "toNode": "join",
         "toPin": "Values"
       },
       {
-        "id": "e7",
+        "id": "e6",
         "fromNode": "latest",
         "fromPin": "Text",
         "toNode": "join",
         "toPin": "Values"
       },
       {
-        "id": "e8",
+        "id": "e7",
         "fromNode": "ask",
         "fromPin": "Result",
         "toNode": "join",
         "toPin": "Values"
       },
       {
-        "id": "e9",
+        "id": "e8",
         "fromNode": "join",
         "fromPin": "Text",
         "toNode": "collector",
         "toPin": "Instruction"
       },
       {
-        "id": "e10",
+        "id": "e9",
         "fromNode": "collector",
         "fromPin": "Blocks",
         "toNode": "model",
         "toPin": "Prompt"
       },
       {
-        "id": "e11",
+        "id": "e10",
         "fromNode": "latest",
         "fromPin": "Slice",
         "toNode": "insert",
         "toPin": "Slice"
       },
       {
-        "id": "e12",
+        "id": "e11",
         "fromNode": "model",
         "fromPin": "Text",
         "toNode": "insert",
