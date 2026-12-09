@@ -314,8 +314,8 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .SetVerticalAlignment(UIAlignment.Center),
                 SwipeArrow(AppIcons.Next, "chatai.chat.next", nameof(ChatController.NextVariantAsync), static x => x.HasNext)
             )
-            .SetGlyphEdge(UIAlignment.Start)
-            .SetHorizontalAlignment(UIAlignment.Start)
+            .SetGlyphEdge(UIAlignment.End)
+            .SetHorizontalAlignment(UIAlignment.End)
             .SetVerticalAlignment(UIAlignment.Center)
             .BindVisibility<ChatMessageItem>(static x => x.SwipeVisibility, UIBindingScope.Relative);
 
@@ -332,13 +332,13 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
             .SetSurface(UISurfaceStyle.Surface)
             .SetBorderThickness(UIThickness.Uniform(1))
             .SetBorderRadius(UICornerRadius.Uniform(8))
-            .SetPadding(UIThickness.Uniform(8))
+            .SetPadding(UIThickness.All(12, 8, 8, 8))
             .SetMargin(UIResponsive<UIThickness>.Create(UIThickness.All(12, 0, 12, 12), xl: UIThickness.All(16, 0, 16, 12)))
             .SetContent(UILayout.Stack(6,
                 new TextAreaComponent(ChatController.ComposerId)
                     .SetAppearance(UIInputAppearance.Ghost)
                     .SetShowFocusEdge(false)
-                    .SetMargin(UIThickness.Symmetric(-8, 0))
+                    .SetMargin(UIThickness.All(-8, 0, -4, 0))
                     .SetPlaceholder("chatai.chat.placeholder")
                     .SetRows(1)
                     .SetAutoGrow(8)

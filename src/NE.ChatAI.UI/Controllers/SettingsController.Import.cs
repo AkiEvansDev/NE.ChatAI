@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
@@ -136,6 +137,16 @@ internal sealed partial class SettingsController
         return false;
     }
 
+    private void Report(UIUploadFile file, List<UIPhrase> parts)
+    {
+        UIPhrase combined = parts[0];
+
+        for (var i = 1; i < parts.Count; i++)
+            combined = UIPhrase.Of("chatai.import.join", ("first", combined), ("rest", parts[i]));
+
+        Report(file, combined);
+    }
+
     private void Report(UIUploadFile file, UIPhrase result)
         => ImportResults.Add(new ImportLine { Id = ImportResults.Count.ToString(CultureInfo.InvariantCulture), FileName = file.FileName, Result = result });
 
@@ -155,21 +166,28 @@ internal sealed partial class SettingsController
             return false;
         }
 
-        if (summary.Settings || summary.Presets > 0)
-            Report(file, UIPhrase.Of("chatai.import.archive.settings", ("count", summary.Presets)));
+        List<UIPhrase> parts = [];
 
-        if (summary.Characters > 0 || summary.Personas > 0 || summary.Worlds > 0)
-        {
-            Report(file, UIPhrase.Of(
-                "chatai.import.archive.content",
-                ("characters", summary.Characters),
-                ("personas", summary.Personas),
-                ("worlds", summary.Worlds)
-            ));
-        }
+        if (summary.Settings && summary.Presets > 0)
+            parts.Add(UIPhrase.Of("chatai.import.archive.settings", ("count", summary.Presets)));
+        else if (summary.Settings)
+            parts.Add(new UIPhrase("chatai.import.archive.settings-only"));
+        else if (summary.Presets > 0)
+            parts.Add(UIPhrase.Of("chatai.import.archive.presets", ("count", summary.Presets)));
+
+        if (summary.Characters > 0)
+            parts.Add(UIPhrase.Of("chatai.import.archive.characters", ("count", summary.Characters)));
+
+        if (summary.Personas > 0)
+            parts.Add(UIPhrase.Of("chatai.import.archive.personas", ("count", summary.Personas)));
+
+        if (summary.Worlds > 0)
+            parts.Add(UIPhrase.Of("chatai.import.archive.worlds", ("count", summary.Worlds)));
 
         if (summary.Chats > 0)
-            Report(file, UIPhrase.Of("chatai.import.archive.chats", ("count", summary.Chats)));
+            parts.Add(UIPhrase.Of("chatai.import.archive.chats", ("count", summary.Chats)));
+
+        Report(file, parts);
 
         return summary.Settings || summary.Presets > 0;
     }
@@ -216,44 +234,46 @@ internal sealed partial class SettingsController
 
     private async Task ImportPresetsAsync(UIUploadFile file, SillyTavernPresets presets, CancellationToken cancellationToken)
     {
+        List<UIPhrase> parts = [];
+
         if (presets.ModelFormat is ModelFormat format)
         {
             Format.Id = await Data.ModelFormats.CreateAsync(format, cancellationToken).ConfigureAwait(false);
-            Report(file, UIPhrase.Of("chatai.import.format", ("name", format.Name)));
+            parts.Add(UIPhrase.Of("chatai.import.format", ("name", format.Name)));
         }
 
         if (presets.Prompt is PromptPreset prompt)
         {
             Prompt.Id = await Data.Prompts.CreateAsync(prompt, cancellationToken).ConfigureAwait(false);
-            Report(file, UIPhrase.Of("chatai.import.prompt", ("name", prompt.Name)));
+            parts.Add(UIPhrase.Of("chatai.import.prompt", ("name", prompt.Name)));
         }
 
         if (presets.SystemPrompt is SystemPromptPreset systemPrompt)
         {
             SystemPrompt.Id = await Data.SystemPrompts.CreateAsync(systemPrompt, cancellationToken).ConfigureAwait(false);
-            Report(file, UIPhrase.Of("chatai.import.system-prompt", ("name", systemPrompt.Name)));
+            parts.Add(UIPhrase.Of("chatai.import.system-prompt", ("name", systemPrompt.Name)));
         }
 
         if (presets.Samplers is SamplerPreset samplers)
         {
             Samplers.Id = await Data.Samplers.CreateAsync(samplers, cancellationToken).ConfigureAwait(false);
-            Report(file, UIPhrase.Of("chatai.import.samplers", ("name", samplers.Name)));
+            parts.Add(UIPhrase.Of("chatai.import.samplers", ("name", samplers.Name)));
         }
 
         if (presets.Thought is ThoughtFormat thought)
-            await ImportThoughtAsync(file, thought, cancellationToken).ConfigureAwait(false);
+            parts.Add(await ImportThoughtAsync(thought, cancellationToken).ConfigureAwait(false));
+
+        Report(file, parts);
     }
 
-    private async Task ImportThoughtAsync(UIUploadFile file, ThoughtFormat thought, CancellationToken cancellationToken)
+    private async Task<UIPhrase> ImportThoughtAsync(ThoughtFormat thought, CancellationToken cancellationToken)
     {
         if (Format.Id is not string formatId || await Data.ModelFormats.ReadAsync(formatId, cancellationToken).ConfigureAwait(false) is not ModelFormat edited)
-        {
-            Report(file, new UIPhrase("chatai.import.thought-no-format"));
-            return;
-        }
+            return new UIPhrase("chatai.import.thought-no-format");
 
         await Data.ModelFormats.WriteAsync(formatId, edited with { Thought = thought with { Enabled = edited.Thought.Enabled } }, cancellationToken).ConfigureAwait(false);
-        Report(file, UIPhrase.Of("chatai.import.thought", ("name", edited.Name)));
+
+        return UIPhrase.Of("chatai.import.thought", ("name", edited.Name));
     }
 
     [UICommand]
