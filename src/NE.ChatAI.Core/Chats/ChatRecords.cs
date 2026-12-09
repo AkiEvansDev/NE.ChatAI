@@ -745,8 +745,8 @@ public static class ChatRecords
                 continue;
 
             var hit = TryResolveRange(record, indexById, out var first, out var last)
-                ? first <= editedAt && editedAt <= last
-                : record.After is string afterId && indexById.TryGetValue(afterId, out var afterIndex) && afterIndex == editedAt && IsVariantActive(record, messages[editedAt]);
+                && first <= editedAt
+                && editedAt <= last;
 
             if (!hit)
                 continue;

@@ -287,7 +287,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                             RecordAction(UIIconButtons.Edit(), static x => x.ToolsVisibility, nameof(ChatController.EditRecordAsync)),
                             RecordAction(UIIconButtons.Done(), static x => x.EditorVisibility, nameof(ChatController.SaveRecordEditAsync)),
                             RecordAction(UIIconButtons.Cancel(), static x => x.EditorVisibility, nameof(ChatController.CancelRecordEditAsync)),
-                            UIIconButtons.Delete().SetSize(UISize.Small).OnClick(nameof(ChatController.DeleteRecordAsync), UIAction.ArgCurrentItemKey("recordId"))
+                            RecordAction(UIIconButtons.Delete(), static x => x.ToolsVisibility, nameof(ChatController.DeleteRecordAsync))
                         )
                         .SetVerticalAlignment(UIAlignment.Start)
                         .SetMargin(UIThickness.All(8, 0, 0, 0))

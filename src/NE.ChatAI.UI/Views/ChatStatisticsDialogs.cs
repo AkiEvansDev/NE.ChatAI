@@ -20,6 +20,14 @@ internal static class ChatStatisticsDialogs
                     .BindVisibility<ChatController>(static x => x.StatisticsEmptyVisibility),
                 UILayout.Stack(12,
                         UIDetails.List().BindItems<ChatController>(static x => x.StatisticsSummary),
+                        UILayout.Ends(
+                                UIText.Caption()
+                                    .Muted()
+                                    .BindTitle<ChatController>(static x => x.StatisticsRangeCaption)
+                                    .SetVerticalAlignment(UIAlignment.Center),
+                                CreateRangeSwitch()
+                            )
+                            .BindVisibility<ChatController>(static x => x.StatisticsRangeVisibility),
                         new TabsComponent("chatai-statistics-tabs")
                             .AddTab(ChatController.TokensTab, "chatai.stats.tab.tokens", CreateTokensTab())
                             .AddTab(ChatController.TimingTab, "chatai.stats.tab.timing", CreateTimingTab())
@@ -33,6 +41,16 @@ internal static class ChatStatisticsDialogs
         {
             Height = UIResponsive<UILayoutLength>.Create(UILayoutLength.Fill())
         };
+
+    private static ButtonGroupComponent CreateRangeSwitch()
+        => new ButtonGroupComponent()
+            .SetSize(UISize.Small)
+            .SetItems([
+                new ButtonItem { Id = ChatController.OverviewRange, Title = "chatai.stats.range.overview" },
+                new ButtonItem { Id = ChatController.TurnsRange, Title = "chatai.stats.range.turns" }
+            ])
+            .BindSelectedKey<ChatController>(static x => x.StatisticsRange, mode: UIBindingMode.OneWay)
+            .OnItemClick(nameof(ChatController.SwitchStatisticsRangeAsync), UIAction.ArgCurrentItemKey("range"));
 
     private static StackPanelComponent CreateTokensTab()
         => UILayout.Stack(16,
@@ -62,6 +80,8 @@ internal static class ChatStatisticsDialogs
             .SetSharedTooltip(true)
             .SetHideEmptySeries()
             .SetZoomable(true)
+            .SetFollowLatest(true)
+            .BindVisibleRange<ChatController>(static x => x.TurnChartWindow)
             .SetMinHeight(UILayoutLength.Absolute(StackedChartMinHeight))
             .AddSeries<TurnChartItem>(ChatStatistics.SystemPartBlock, ChatController.BlockPhraseKey(ChatStatistics.SystemPartBlock), static x => x.SystemPart)
             .AddSeries<TurnChartItem>(ChatStatistics.ChatBlock, ChatController.BlockPhraseKey(ChatStatistics.ChatBlock), static x => x.Chat)
@@ -94,6 +114,8 @@ internal static class ChatStatisticsDialogs
             .SetXAxis(UIChartAxis.Category())
             .SetYAxis(UIChartAxis.Linear("chatai.stats.axis.speed", min: 0, format: "F1"))
             .SetZoomable(true)
+            .SetFollowLatest(true)
+            .BindVisibleRange<ChatController>(static x => x.TurnChartWindow)
             .SetMinHeight(UILayoutLength.Absolute(TimingChartMinHeight))
             .AddSeries<TurnChartItem>("speed", "chatai.stats.series.speed", static x => x.TokensPerSecond, color: UIThemeColor.Primary);
 
@@ -106,6 +128,8 @@ internal static class ChatStatisticsDialogs
             .SetStacked(true)
             .SetSharedTooltip(true)
             .SetZoomable(true)
+            .SetFollowLatest(true)
+            .BindVisibleRange<ChatController>(static x => x.TurnChartWindow)
             .SetMinHeight(UILayoutLength.Absolute(TimingChartMinHeight))
             .AddSeries<TurnChartItem>("promptTime", "chatai.stats.series.prompt-time", static x => x.PromptSeconds, color: UIThemeColor.Accent)
             .AddSeries<TurnChartItem>("generationTime", "chatai.stats.series.generation-time", static x => x.GenerationSeconds, color: UIThemeColor.Primary);

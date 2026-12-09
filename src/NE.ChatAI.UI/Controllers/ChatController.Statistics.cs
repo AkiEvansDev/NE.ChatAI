@@ -110,6 +110,8 @@ internal sealed partial class ChatController
     public const string AllScope = "all";
     public const string CompactDetail = "compact";
     public const string DetailedDetail = "detailed";
+    public const string OverviewRange = "overview";
+    public const string TurnsRange = "turns";
     public const string TokensTab = "tokens";
     public const string TimingTab = "timing";
 
@@ -121,6 +123,18 @@ internal sealed partial class ChatController
 
     [RecursiveMember]
     public partial string StatisticsDetail { get; set; } = CompactDetail;
+
+    [RecursiveMember]
+    public partial string StatisticsRange { get; set; } = OverviewRange;
+
+    [RecursiveMember]
+    public partial UIVisibility StatisticsRangeVisibility { get; set; } = UIVisibility.Collapsed;
+
+    [RecursiveMember]
+    public partial UIPhrase? StatisticsRangeCaption { get; set; }
+
+    [RecursiveMember]
+    public partial UIChartWindow? TurnChartWindow { get; set; }
 
     [RecursiveMember]
     public partial UIVisibility StatisticsEmptyVisibility { get; set; } = UIVisibility.Visible;
@@ -171,7 +185,7 @@ internal sealed partial class ChatController
         {
             StatisticsScope = normalized;
             _statisticsLoaded = true;
-            BuildChatStatistics();
+            BuildChatStatistics(resetWindow: true);
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -193,7 +207,21 @@ internal sealed partial class ChatController
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    private void BuildChatStatistics()
+    /// <summary>Switches turn-by-turn charts between interval overview and the pan/zoom per-turn window.</summary>
+    [UICommand]
+    public async Task SwitchStatisticsRangeAsync(string range, CancellationToken cancellationToken)
+    {
+        var normalized = range == TurnsRange ? TurnsRange : OverviewRange;
+
+        await Context.Runtime.InvokeAsync(() =>
+        {
+            StatisticsRange = normalized;
+            _statisticsLoaded = true;
+            BuildChatStatistics(resetWindow: true);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private void BuildChatStatistics(bool resetWindow = false)
     {
         StatisticsSummary.Clear();
         LatestContextShares.Clear();
@@ -203,6 +231,9 @@ internal sealed partial class ChatController
         {
             LatestContextTitle = null;
             LatestContextTotal = null;
+            StatisticsRangeVisibility = UIVisibility.Collapsed;
+            StatisticsRangeCaption = null;
+            TurnChartWindow = null;
             StatisticsEmptyVisibility = UIVisibility.Visible;
             StatisticsContentVisibility = UIVisibility.Collapsed;
             return;
@@ -215,6 +246,9 @@ internal sealed partial class ChatController
         {
             LatestContextTitle = null;
             LatestContextTotal = null;
+            StatisticsRangeVisibility = UIVisibility.Collapsed;
+            StatisticsRangeCaption = null;
+            TurnChartWindow = null;
             StatisticsEmptyVisibility = UIVisibility.Visible;
             StatisticsContentVisibility = UIVisibility.Collapsed;
             return;
@@ -246,8 +280,33 @@ internal sealed partial class ChatController
                 speedTokens += call.ReplyTokens;
                 speedSeconds += call.GenerationSeconds;
             }
+        }
 
-            TurnChartRows.Add(ToTurnRow(call, compact));
+        var canCollapse = calls.Count > ChatStatistics.MaxChartPoints;
+        var overview = canCollapse && StatisticsRange == OverviewRange;
+        IReadOnlyList<GenerationCallSummary> chartCalls = overview ? ChatStatistics.CollapseIntoIntervals(calls) : calls;
+
+        foreach (GenerationCallSummary chartCall in chartCalls)
+            TurnChartRows.Add(ToTurnRow(chartCall, compact));
+
+        if (canCollapse)
+        {
+            var step = (calls.Count + ChatStatistics.MaxChartPoints - 1) / ChatStatistics.MaxChartPoints;
+            StatisticsRangeVisibility = UIVisibility.Visible;
+            StatisticsRangeCaption = overview
+                ? UIPhrase.Of("chatai.stats.range.overview.caption", ("calls", calls.Count), ("step", step))
+                : UIPhrase.Of("chatai.stats.range.turns.caption", ("window", ChatStatistics.MaxChartPoints), ("calls", calls.Count));
+
+            if (overview)
+                TurnChartWindow = null;
+            else if (resetWindow || TurnChartWindow is null)
+                TurnChartWindow = LatestTurnWindow(calls.Count);
+        }
+        else
+        {
+            StatisticsRangeVisibility = UIVisibility.Collapsed;
+            StatisticsRangeCaption = null;
+            TurnChartWindow = null;
         }
 
         StatisticsSummary.Add(UIDetails.Row("calls", "chatai.stats.calls", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", calls.Count))));
@@ -268,6 +327,9 @@ internal sealed partial class ChatController
             ? UIPhrase.Of("chatai.stats.context.latest", ("turn", latest.Label), ("used", latest.TotalTokens), ("context", latest.Record.ContextLength), ("counts", ShortCountsPhrase(latest.Record.Counts)))
             : UIPhrase.Of("chatai.stats.context.latest.unbounded", ("turn", latest.Label), ("used", latest.TotalTokens), ("counts", ShortCountsPhrase(latest.Record.Counts)));
     }
+
+    private static UIChartWindow LatestTurnWindow(int callCount)
+        => new(callCount - ChatStatistics.MaxChartPoints - 0.5, callCount - 0.5);
 
     private static TurnChartItem ToTurnRow(GenerationCallSummary call, bool compact)
     {
@@ -367,7 +429,7 @@ internal sealed partial class ChatController
                 return;
 
             _statisticsLoaded = true;
-            BuildChatStatistics();
+            BuildChatStatistics(resetWindow: true);
         }, cancellationToken).ConfigureAwait(false);
 
         return open ? UICommandResult.Ok([new OpenDialogEffect(StatisticsDialogKey)]) : UICommandResult.Ok();

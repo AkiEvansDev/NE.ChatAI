@@ -95,6 +95,9 @@ public static class ChatStatistics
     public const string SystemPartBlock = "systemPart";
     public const string ChatBlock = "chat";
 
+    /// <summary>Maximum x-axis bars shown at once in interval-overview or per-turn window mode.</summary>
+    public const int MaxChartPoints = 24;
+
     private const double MinSpeedWindowSeconds = 0.01;
     private const double MinPromptSpeedWindowSeconds = 0.004;
 
@@ -334,6 +337,127 @@ public static class ChatStatistics
 
     private static double? ComputeSpeed(int tokens, double seconds, double minSeconds)
         => tokens > 0 && seconds >= minSeconds ? tokens / seconds : null;
+
+    /// <summary>Collapses <paramref name="calls"/> into at most <paramref name="maxIntervals"/> chronological buckets averaged per call; returns <paramref name="calls"/> unchanged when within the limit.</summary>
+    public static IReadOnlyList<GenerationCallSummary> CollapseIntoIntervals(IReadOnlyList<GenerationCallSummary> calls, int maxIntervals = MaxChartPoints)
+    {
+        ArgumentNullException.ThrowIfNull(calls);
+
+        var limit = Math.Max(2, maxIntervals);
+
+        if (calls.Count <= limit)
+            return calls;
+
+        var step = (calls.Count + limit - 1) / limit;
+        var bucketCount = (calls.Count + step - 1) / step;
+        List<GenerationCallSummary> collapsed = [with(bucketCount)];
+
+        for (var start = 0; start < calls.Count; start += step)
+        {
+            var end = Math.Min(calls.Count, start + step);
+            collapsed.Add(end - start == 1 ? calls[start] : SummarizeInterval(calls, start, end));
+        }
+
+        return collapsed;
+    }
+
+    private static GenerationCallSummary SummarizeInterval(IReadOnlyList<GenerationCallSummary> calls, int start, int end)
+    {
+        var count = end - start;
+        GenerationCallSummary first = calls[start];
+        GenerationCallSummary last = calls[end - 1];
+        Dictionary<string, long> blockSums = [with(StringComparer.Ordinal)];
+        var replySum = 0L;
+        var speedTokens = 0L;
+        var speedSeconds = 0d;
+        var promptSecondsSum = 0d;
+        var promptSecondsCount = 0;
+        var generationSecondsSum = 0d;
+        var promptSpeedTokens = 0L;
+        var promptSpeedSeconds = 0d;
+        TokenCounts counts = TokenCounts.Exact;
+
+        for (var i = start; i < end; i++)
+        {
+            GenerationCallSummary call = calls[i];
+            replySum += call.ReplyTokens;
+            generationSecondsSum += call.GenerationSeconds;
+
+            if (call.Record.Counts == TokenCounts.Approximate)
+                counts = TokenCounts.Approximate;
+
+            if (call.TokensPerSecond is not null)
+            {
+                speedTokens += call.ReplyTokens;
+                speedSeconds += call.GenerationSeconds;
+            }
+
+            if (call.PromptSeconds is double ttft)
+            {
+                promptSecondsSum += ttft;
+                promptSecondsCount++;
+
+                if (call.PromptTokensPerSecond is not null)
+                {
+                    promptSpeedTokens += call.PromptTokens;
+                    promptSpeedSeconds += ttft;
+                }
+            }
+
+            foreach (KeyValuePair<string, int> pair in call.Record.PromptTokens)
+            {
+                if (pair.Value > 0)
+                    blockSums[pair.Key] = blockSums.GetValueOrDefault(pair.Key) + pair.Value;
+            }
+        }
+
+        Dictionary<string, int> meanBlocks = new(blockSums.Count, StringComparer.Ordinal);
+        var meanPromptTokens = 0;
+
+        foreach (KeyValuePair<string, long> pair in blockSums)
+        {
+            var mean = (int)Math.Round(pair.Value / (double)count);
+
+            if (mean > 0)
+            {
+                meanBlocks[pair.Key] = mean;
+                meanPromptTokens += mean;
+            }
+        }
+
+        var meanReply = (int)Math.Round(replySum / (double)count);
+        double? meanPromptSeconds = promptSecondsCount > 0 ? promptSecondsSum / promptSecondsCount : null;
+        var meanGenSeconds = generationSecondsSum / count;
+        var label = string.Create(CultureInfo.InvariantCulture, $"#{first.Index}–#{last.Index}");
+        GenerationRecord synthetic = new()
+        {
+            Id = string.Create(CultureInfo.InvariantCulture, $"interval-{first.Index}-{last.Index}"),
+            Purpose = GenerationPurpose.Reply,
+            Connection = last.Record.Connection,
+            Model = last.Record.Model,
+            ContextLength = last.Record.ContextLength,
+            PromptTokens = meanBlocks,
+            ReplyTokens = meanReply,
+            Counts = counts,
+            Started = first.Record.Started,
+            PromptSeconds = meanPromptSeconds,
+            Seconds = (meanPromptSeconds ?? 0) + meanGenSeconds
+        };
+
+        return new GenerationCallSummary
+        {
+            Record = synthetic,
+            Index = first.Index,
+            Kind = GenerationCallKind.Reply,
+            Label = label,
+            PromptTokens = meanPromptTokens,
+            ReplyTokens = meanReply,
+            PromptSeconds = meanPromptSeconds,
+            GenerationSeconds = meanGenSeconds,
+            TokensPerSecond = speedTokens > 0 && speedSeconds >= MinSpeedWindowSeconds ? speedTokens / speedSeconds : null,
+            PromptTokensPerSecond = promptSpeedTokens > 0 && promptSpeedSeconds >= MinPromptSpeedWindowSeconds ? promptSpeedTokens / promptSpeedSeconds : null
+        };
+    }
 
     /// <summary>Whether <paramref name="message"/>'s shown variant links to a generation record present in <paramref name="chat"/>.</summary>
     public static bool HasGeneration(Chat chat, ChatMessage message)

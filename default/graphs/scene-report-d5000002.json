@@ -103,7 +103,7 @@
         "values": {
           "Role": "System",
           "Tag": "scene",
-          "Template": "[Current scene:\n{0}]"
+          "Template": "[{0}]"
         }
       }
     ],
