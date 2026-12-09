@@ -177,10 +177,14 @@ internal abstract partial class ShellController
 
     protected PictureContent Pictures => Context.Services.GetRequiredService<PictureContent>();
 
-    protected async Task LoadChatsAsync(CancellationToken cancellationToken)
+    protected async Task LoadChatsAsync(CancellationToken cancellationToken, bool runtimeActive = true)
     {
         ChatsSnapshot snapshot = await ReadChatsSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        ApplyChatsSnapshot(snapshot);
+
+        if (runtimeActive)
+            await Context.Runtime.InvokeAsync(() => ApplyChatsSnapshot(snapshot), cancellationToken).ConfigureAwait(false);
+        else
+            ApplyChatsSnapshot(snapshot);
     }
 
     private async Task<ChatsSnapshot> ReadChatsSnapshotAsync(CancellationToken cancellationToken)

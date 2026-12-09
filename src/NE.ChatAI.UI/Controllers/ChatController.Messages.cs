@@ -350,6 +350,7 @@ internal sealed partial class ChatController
 
     private async Task<UICommandResult> BranchAsync(string messageId, CancellationToken cancellationToken)
     {
+        using IDisposable originScope = TrackWriteOrigin();
         Chat? chat = null;
         var busy = false;
 

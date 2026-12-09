@@ -26,10 +26,12 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
 
     protected override UIColumnWidth? HeadColumnWidth => null;
 
+    protected override IVisualComponent? CreateHeaderTitle()
+        => CreateScenarioSelect();
+
     protected override IVisualComponent[] HeaderActions
         =>
         [
-            CreateScenarioSelect(),
             UIButtons.Icon(AppIcons.Outline(AppIcons.Generation), "chatai.scenarios.panel")
                 .InteractOn(EventNames.Click, new OpenDialogEffect(ScenarioController.TriggerDialogKey))
                 .BindVisibility<ScenarioController>(static x => x.TriggerVisibility)
@@ -44,6 +46,7 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
             .SetPlaceholder("chatai.scenarios.scenario")
             .SetGroupTemplate(new DefaultGroupTemplate())
             .SetWidth(UIResponsive<UILayoutLength>.Create(UILayoutLength.Absolute(220), md: UILayoutLength.Absolute(280), xl: UILayoutLength.Absolute(320)))
+            .SetMinWidth(UILayoutLength.Absolute(0))
             .SetVerticalAlignment(UIAlignment.Center)
             .BindOptions<ScenarioController>(static x => x.ScenarioOptions)
             .BindValue<ScenarioController>(static x => x.ScenarioId)

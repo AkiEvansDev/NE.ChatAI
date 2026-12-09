@@ -37,12 +37,30 @@ internal abstract class ShellView : UIViewBase
 
     protected virtual bool HasGenerationPanel => false;
 
+    protected virtual IVisualComponent? CreateHeaderTitle()
+        => null;
+
     protected sealed override IVisualComponent? CreateHeader()
     {
         if (!HasPageHead)
             return null;
 
-        ContainerComponent header = UIPage.Header(UIIconButtons.Back().SetUrl(AppRoutes.Home), PageTitle, null, [.. HeaderActions, CreateChatsButton()]);
+        ButtonComponent back = UIIconButtons.Back().SetUrl(AppRoutes.Home).SetVerticalAlignment(UIAlignment.Center);
+        IVisualComponent[] trailing = [.. HeaderActions, CreateChatsButton()];
+        ContainerComponent header = CreateHeaderTitle() is IVisualComponent title
+            ? UILayout.Ends(
+                    new StackPanelComponent()
+                        .SetOrientation(UIOrientation.Horizontal)
+                        .SetSpacing(8)
+                        .SetVerticalAlignment(UIAlignment.Center)
+                        .SetMinWidth(UILayoutLength.Absolute(0))
+                        .SetGlyphEdge(UIAlignment.Start)
+                        .AddChild(back)
+                        .AddChild(title),
+                    trailing
+                )
+                .SetPadding(UIPage.Header(PageTitle).Padding)
+            : UIPage.Header(back, PageTitle, null, trailing);
 
         return HeadColumnWidth is UIColumnWidth width ? header.InColumn(width) : header;
     }

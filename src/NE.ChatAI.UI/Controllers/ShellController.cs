@@ -57,7 +57,7 @@ internal abstract partial class ShellController : UIControllerBase
         ApplyChatSurface(settings.MessageBackground);
         BackgroundDim = Math.Clamp(settings.BackgroundDim, 0, 1);
         await LoadPresetsAsync(runtimeActive: false, cancellationToken).ConfigureAwait(false);
-        await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
+        await LoadChatsAsync(cancellationToken, runtimeActive: false).ConfigureAwait(false);
         _justInitialized = true;
     }
 
