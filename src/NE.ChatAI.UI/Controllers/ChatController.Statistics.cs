@@ -34,6 +34,12 @@ internal sealed partial class TurnChartItem : RecursiveObservable, IBindableItem
     public partial string Turn { get; set; } = string.Empty;
 
     [RecursiveMember]
+    public partial int? SystemPart { get; set; }
+
+    [RecursiveMember]
+    public partial int? Chat { get; set; }
+
+    [RecursiveMember]
     public partial int? System { get; set; }
 
     [RecursiveMember]
@@ -102,11 +108,19 @@ internal sealed partial class ChatController
 
     public const string ActiveScope = "active";
     public const string AllScope = "all";
+    public const string CompactDetail = "compact";
+    public const string DetailedDetail = "detailed";
+    public const string TokensTab = "tokens";
+    public const string TimingTab = "timing";
 
     private bool _statisticsLoaded;
+    private string? _infoMessageId;
 
     [RecursiveMember]
     public partial string StatisticsScope { get; set; } = ActiveScope;
+
+    [RecursiveMember]
+    public partial string StatisticsDetail { get; set; } = CompactDetail;
 
     [RecursiveMember]
     public partial UIVisibility StatisticsEmptyVisibility { get; set; } = UIVisibility.Visible;
@@ -161,6 +175,24 @@ internal sealed partial class ChatController
         }, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Switches statistics and message info charts between compact and detailed block series.</summary>
+    [UICommand]
+    public async Task SwitchStatisticsDetailAsync(string detail, CancellationToken cancellationToken)
+    {
+        var normalized = detail == DetailedDetail ? DetailedDetail : CompactDetail;
+
+        await Context.Runtime.InvokeAsync(() =>
+        {
+            StatisticsDetail = normalized;
+
+            if (_statisticsLoaded)
+                BuildChatStatistics();
+
+            if (_infoMessageId is string messageId && _chat is not null && ChatStatistics.ForMessage(_chat, messageId) is MessageGenerationSummary summary)
+                RefreshMessageInfoShares(summary);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
     private void BuildChatStatistics()
     {
         StatisticsSummary.Clear();
@@ -176,7 +208,8 @@ internal sealed partial class ChatController
             return;
         }
 
-        IReadOnlyList<GenerationCallSummary> calls = ChatStatistics.SelectCalls(_chat, StatisticsScope == AllScope);
+        var allCalls = StatisticsScope == AllScope;
+        IReadOnlyList<GenerationCallSummary> calls = ChatStatistics.SelectCalls(_chat, allCalls, includeAuxiliary: allCalls);
 
         if (calls.Count == 0)
         {
@@ -196,6 +229,7 @@ internal sealed partial class ChatController
         var totalReplyTokens = 0;
         var speedTokens = 0;
         var speedSeconds = 0d;
+        var compact = StatisticsDetail == CompactDetail;
 
         foreach (GenerationCallSummary call in calls)
         {
@@ -213,7 +247,7 @@ internal sealed partial class ChatController
                 speedSeconds += call.GenerationSeconds;
             }
 
-            TurnChartRows.Add(ToTurnRow(call));
+            TurnChartRows.Add(ToTurnRow(call, compact));
         }
 
         StatisticsSummary.Add(UIDetails.Row("calls", "chatai.stats.calls", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", calls.Count))));
@@ -223,8 +257,10 @@ internal sealed partial class ChatController
         if (speedTokens > 0 && speedSeconds > 0)
             StatisticsSummary.Add(UIDetails.Row("speed", "chatai.stats.speed.average", UIPhrase.Of("chatai.stats.speed.value", ("speed", Math.Round(speedTokens / speedSeconds, 1)))));
 
-        GenerationCallSummary latest = calls[^1];
-        IReadOnlyList<BlockShare> shares = ChatStatistics.SharesOf(latest.Record.PromptTokens, latest.ReplyTokens);
+        GenerationCallSummary latest = ChatStatistics.LatestDialogueCall(calls) ?? calls[^1];
+        IReadOnlyList<BlockShare> shares = compact
+            ? ChatStatistics.CompactChatSharesOf(latest.Record.PromptTokens, latest.ReplyTokens)
+            : ChatStatistics.SharesOf(latest.Record.PromptTokens, latest.ReplyTokens);
 
         FillShares(LatestContextShares, shares);
         LatestContextTotal = latest.Record.ContextLength > 0 ? latest.Record.ContextLength : null;
@@ -233,30 +269,32 @@ internal sealed partial class ChatController
             : UIPhrase.Of("chatai.stats.context.latest.unbounded", ("turn", latest.Label), ("used", latest.TotalTokens), ("counts", ShortCountsPhrase(latest.Record.Counts)));
     }
 
-    private static TurnChartItem ToTurnRow(GenerationCallSummary call)
+    private static TurnChartItem ToTurnRow(GenerationCallSummary call, bool compact)
     {
         IReadOnlyDictionary<string, int> blocks = call.Record.PromptTokens;
-        var story = BlockTokens(blocks, PromptBlocks.Story) + ExtraBlockTokens(blocks);
+        var story = compact ? 0 : BlockTokens(blocks, PromptBlocks.Story) + ExtraBlockTokens(blocks);
 
         return new TurnChartItem
         {
             Id = call.Record.Id,
             Turn = call.Label,
-            System = NullableTokens(BlockTokens(blocks, PromptBlocks.System)),
-            Description = NullableTokens(BlockTokens(blocks, PromptBlocks.Description)),
-            Personality = NullableTokens(BlockTokens(blocks, PromptBlocks.Personality)),
-            Scenario = NullableTokens(BlockTokens(blocks, PromptBlocks.Scenario)),
-            Persona = NullableTokens(BlockTokens(blocks, PromptBlocks.Persona)),
-            Lore = NullableTokens(BlockTokens(blocks, PromptBlocks.Lore)),
-            Examples = NullableTokens(BlockTokens(blocks, PromptBlocks.Examples)),
-            Story = NullableTokens(story),
-            AuthorsNote = NullableTokens(BlockTokens(blocks, PromptBlocks.AuthorsNote)),
-            History = NullableTokens(BlockTokens(blocks, PromptBlocks.History)),
-            PostHistory = NullableTokens(BlockTokens(blocks, PromptBlocks.PostHistory)),
-            Instruction = NullableTokens(BlockTokens(blocks, PromptBlocks.Instruction)),
-            Impersonate = NullableTokens(BlockTokens(blocks, PromptBlocks.Impersonate)),
-            Opening = NullableTokens(BlockTokens(blocks, PromptBlocks.Opening)),
-            Reply = NullableTokens(call.ReplyTokens),
+            SystemPart = compact ? NullableTokens(ChatStatistics.SystemPartTokens(blocks)) : null,
+            Chat = compact ? NullableTokens(ChatStatistics.HistoryTokens(blocks) + call.ReplyTokens) : null,
+            System = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.System)),
+            Description = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Description)),
+            Personality = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Personality)),
+            Scenario = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Scenario)),
+            Persona = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Persona)),
+            Lore = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Lore)),
+            Examples = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Examples)),
+            Story = compact ? null : NullableTokens(story),
+            AuthorsNote = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.AuthorsNote)),
+            History = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.History)),
+            PostHistory = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.PostHistory)),
+            Instruction = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Instruction)),
+            Impersonate = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Impersonate)),
+            Opening = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Opening)),
+            Reply = compact ? null : NullableTokens(call.ReplyTokens),
             TokensPerSecond = call.TokensPerSecond is double speed ? Math.Round(speed, 2) : null,
             PromptSeconds = call.PromptSeconds is double prompt ? Math.Round(prompt, 2) : null,
             GenerationSeconds = Math.Round(call.GenerationSeconds, 2)
@@ -352,6 +390,7 @@ internal sealed partial class ChatController
                 return;
 
             open = true;
+            _infoMessageId = messageId;
             BuildMessageInfo(summary, connections);
         }, cancellationToken).ConfigureAwait(false);
 
@@ -360,11 +399,10 @@ internal sealed partial class ChatController
 
     private void BuildMessageInfo(MessageGenerationSummary summary, DocumentListing<ConnectionProfile> connections)
     {
-        MessageInfoShares.Clear();
         MessageInfoDetails.Clear();
         MessageInfoSamplers.Clear();
 
-        FillShares(MessageInfoShares, summary.Shares);
+        RefreshMessageInfoShares(summary);
         MessageInfoContextTotal = summary.ContextLength > 0 ? summary.ContextLength : null;
         MessageInfoContextTitle = summary.ContextLength > 0
             ? UIPhrase.Of("chatai.stats.context.call", ("used", summary.TotalTokens), ("context", summary.ContextLength), ("counts", ShortCountsPhrase(summary.Counts)))
@@ -409,6 +447,17 @@ internal sealed partial class ChatController
         {
             MessageInfoSamplersVisibility = UIVisibility.Collapsed;
         }
+    }
+
+    private void RefreshMessageInfoShares(MessageGenerationSummary summary)
+    {
+        MessageInfoShares.Clear();
+
+        IReadOnlyList<BlockShare> shares = StatisticsDetail == CompactDetail
+            ? ChatStatistics.CompactMessageSharesOf(summary.Primary.PromptTokens, summary.ReplyTokens)
+            : summary.Shares;
+
+        FillShares(MessageInfoShares, shares);
     }
 
     private static UIPhrase FormatSecondsAndSpeed(double seconds, double? speed)

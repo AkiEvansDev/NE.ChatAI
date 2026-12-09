@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
@@ -18,7 +17,7 @@ using NE.ChatAI.Storage;
 
 namespace NE.ChatAI.Controllers;
 
-/// <summary>Chat-level extras: assembled prompt viewer, chat author's note, per-chat background, persona switcher, and quick phrases.</summary>
+/// <summary>Chat-level extras: assembled prompt viewer, chat author's note, per-chat background, and persona switcher.</summary>
 internal sealed partial class ChatController
 {
     public const string NoteDialogKey = "chatai-chat-note";
@@ -29,10 +28,7 @@ internal sealed partial class ChatController
     public const string StageAction = "stage";
     public const string NoteAction = "note";
     public const string PersonaAction = "persona";
-    public const string PhrasesAction = "phrases";
-    public const string PhrasePrefix = "phrase:";
     private const string PersonaPrefix = "persona:";
-    private const int PhraseShown = 48;
 
     [RecursiveMember]
     public partial string ChatNote { get; set; } = string.Empty;
@@ -61,23 +57,14 @@ internal sealed partial class ChatController
 
     private async Task ShowChatListsAsync(CancellationToken cancellationToken)
     {
-        IReadOnlyList<string> savedPhrases = (await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false)).Phrases;
         List<StoredDocument<Scenario>> orderedScenarios = ScenarioExecutor.Order((await Data.Scenarios.ListAsync(cancellationToken).ConfigureAwait(false)).Items);
 
-        await Context.Runtime.InvokeAsync(() => ApplyChatLists(savedPhrases, orderedScenarios), cancellationToken).ConfigureAwait(false);
+        await Context.Runtime.InvokeAsync(() => ApplyChatLists(orderedScenarios), cancellationToken).ConfigureAwait(false);
     }
 
-    private void ApplyChatLists(IReadOnlyList<string> savedPhrases, List<StoredDocument<Scenario>> orderedScenarios)
+    private void ApplyChatLists(List<StoredDocument<Scenario>> orderedScenarios)
     {
         ShowPersonas();
-
-        MenuItem phrases = ExtraOf(PhrasesAction);
-        phrases.Items.Clear();
-
-        for (var i = 0; i < savedPhrases.Count; i++)
-            phrases.Items.Add(new MenuItem { Id = PhrasePrefix + i.ToString(CultureInfo.InvariantCulture), Title = Shortened(savedPhrases[i]), Value = UIPhrase.Text(savedPhrases[i]), IsContent = true });
-
-        phrases.Enabled = phrases.Items.Count > 0 && _chat is not null;
         _knownScenarios = orderedScenarios;
         RebuildScenarioMenu();
         RefreshRealizedRecords();
@@ -98,17 +85,6 @@ internal sealed partial class ChatController
 
     private MenuItem ExtraOf(string id)
         => Extras.TryGet(id, out MenuItem? item) ? item : throw new InvalidOperationException($"Extras menu has no '{id}' entry.");
-
-    private static string Shortened(string phrase)
-    {
-        ReadOnlySpan<char> line = phrase.AsSpan().Trim();
-        var end = line.IndexOfAny('\r', '\n');
-
-        if (end >= 0)
-            line = line[..end];
-
-        return line.Length <= PhraseShown ? line.ToString() : string.Concat(line[..PhraseShown].TrimEnd(), "…");
-    }
 
     private async Task<UICommandResult?> ChatActionAsync(string action, CancellationToken cancellationToken)
     {

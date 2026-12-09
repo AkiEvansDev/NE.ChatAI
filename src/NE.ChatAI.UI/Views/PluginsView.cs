@@ -11,7 +11,7 @@ internal sealed class PluginsView : ShellView, IUIViewDefinition
 
     protected override IVisualComponent CreatePage()
         => UIPage.Column(UIColumnWidth.Wide,
-            UILayout.Stack(16,
+            UILayout.Stack(12,
                 CreateInstallCard(),
                 new ItemsViewComponent("chatai-plugins-list")
                     .SetVerticalScroll(UIScrollMode.Disabled)
@@ -25,7 +25,7 @@ internal sealed class PluginsView : ShellView, IUIViewDefinition
 
     private static CardComponent CreateInstallCard()
         => UICard.Create("chatai.plugins.install.title", null,
-            UILayout.Stack(16,
+            UILayout.Stack(12,
                 UIText.Note("chatai.plugins.install.description"),
                 new TextInputComponent(PluginsController.RepositoryInputId)
                     .SetTitle("chatai.plugins.repository")

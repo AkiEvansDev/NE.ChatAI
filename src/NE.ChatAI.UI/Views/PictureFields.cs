@@ -27,7 +27,7 @@ internal static class PictureFields
 
         return UILayout.Stack(4,
             UIForm.Field(
-                UILayout.Stack(4,
+                UILayout.Stack(2,
                     new TextComponent().SetTitle(title).AsCaption().Muted(),
                     new ContainerComponent()
                         .AddChild(picker.SetPlacement(1, 1, 24, 1))
@@ -115,7 +115,7 @@ internal static class PictureFields
             .OnChange(uploadCommand)
             .SetVisibility(UIVisibility.Collapsed);
 
-        return UILayout.Stack(16,
+        return UILayout.Stack(12,
             UIText.Note(description),
             new TextInputComponent(searchId)
                 .SetSearch()
@@ -180,6 +180,6 @@ internal static class PictureFields
         return UILayout.Stack(4, image, captionText, replacePicker)
             .SetMinWidth(UILayoutLength.Absolute(0))
             .SetContextMenu(contextMenu)
-            .SetPlacement(1, 1, 12, 1, sm: UIGridPlacement.At(1, 1, 8, 1), xl: UIGridPlacement.At(1, 1, 6, 1));
+            .SetPlacement(1, 1, 12, 1, sm: UIGridPlacement.At(1, 1, 8, 1), md: UIGridPlacement.At(1, 1, 6, 1), xl: UIGridPlacement.At(1, 1, 4, 1));
     }
 }

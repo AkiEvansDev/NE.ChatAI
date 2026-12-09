@@ -28,8 +28,8 @@ internal static class GenerationPanel
         NumberInputComponent chatSeed = Number<ChatController>("chatai.samplers.chat-seed", static x => x.ChatSeed, 0, int.MaxValue, 1, nameof(ChatController.SaveChatSeedAsync))
             .ShownWhen(seedMode, nameof(SeedMode.PerChat));
 
-        return UILayout.Stack(16,
-            UILayout.Stack(12,
+        return UILayout.Stack(12,
+            UILayout.Stack(10,
                 CreateThinking(),
                 CreateIncludeNames(),
                 contextAuto,
@@ -104,7 +104,7 @@ internal static class GenerationPanel
             .OnChange(command);
 
     private static ExpanderComponent Fold(string title, bool expanded, params IVisualComponent[] children)
-        => UIPage.Fold(title, expanded, UILayout.Stack(12, children));
+        => UIPage.Fold(title, expanded, UILayout.Stack(10, children));
 
     private static SelectComponent Select(string title, Expression<Func<ShellController, object?>> options, Expression<Func<ShellController, object?>> value, string command)
         => new SelectComponent()

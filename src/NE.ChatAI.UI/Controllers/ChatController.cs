@@ -26,6 +26,7 @@ namespace NE.ChatAI.Controllers;
 internal sealed partial class ChatMessageItem : RecursiveObservable, IBindableItem, IContentItem
 {
     private bool _thinking;
+    private bool _hasVariants;
 
     [RecursiveMember(false)]
     public required string Id { get; init; }
@@ -123,6 +124,16 @@ internal sealed partial class ChatMessageItem : RecursiveObservable, IBindableIt
         TextVisibility = draft is null ? UIVisibility.Visible : UIVisibility.Collapsed;
         EditorVisibility = draft is null ? UIVisibility.Collapsed : UIVisibility.Visible;
         ToolsVisibility = TextVisibility;
+        SwipeVisibility = _hasVariants && draft is null ? UIVisibility.Visible : UIVisibility.Collapsed;
+    }
+
+    public void ShowVariants(string label, bool hasVariants, bool hasPrevious, bool hasNext)
+    {
+        _hasVariants = hasVariants;
+        VariantLabel = label;
+        SwipeVisibility = hasVariants && EditorVisibility == UIVisibility.Collapsed ? UIVisibility.Visible : UIVisibility.Collapsed;
+        HasPrevious = hasPrevious;
+        HasNext = hasNext;
     }
 
     public void ShowThought(string? thought, bool hidden, bool thinking)
@@ -141,7 +152,7 @@ internal sealed partial class ChatMessageItem : RecursiveObservable, IBindableIt
         => ShowThought(Thought, hidden, _thinking);
 
     public void SyncFooterVisibility()
-        => FooterVisibility = SwipeVisibility == UIVisibility.Visible || Records.Count > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
+        => FooterVisibility = Records.Count > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
 }
 
 /// <summary>Home chat controller (<c>/</c>): manages the open chat, streams model replies, and coordinates triggered scenarios.</summary>
@@ -193,9 +204,7 @@ internal sealed partial class ChatController : ShellController
         Entry(NoteAction, AppIcons.AuthorNotes, "chatai.chat.extras.author-notes"),
         new MenuItem { Id = "chat-context-separator", Kind = UIMenuItemKind.Separator },
         Entry(StatisticsAction, AppIcons.Statistics, "chatai.chat.extras.statistics"),
-        Entry(PromptAction, AppIcons.Prompt, "chatai.chat.extras.prompt"),
-        new MenuItem { Id = "chat-inspect-separator", Kind = UIMenuItemKind.Separator },
-        Entry(PhrasesAction, AppIcons.Phrases, "chatai.chat.extras.phrases")
+        Entry(PromptAction, AppIcons.Prompt, "chatai.chat.extras.prompt")
     ];
 
     private static MenuItem Entry(string id, string icon, string title)
@@ -367,6 +376,7 @@ internal sealed partial class ChatController : ShellController
         _askedId = null;
         _editingRecordId = null;
         _streamingRecords.Clear();
+        _infoMessageId = null;
         _draftGenerationId = null;
         _draftContinuations.Clear();
         FeedVisibility = UIVisibility.Collapsed;
@@ -497,7 +507,7 @@ internal sealed partial class ChatController : ShellController
                 Messages.Attach(() => _chat?.Messages ?? [], ItemOf);
                 ShowLastActions();
                 RefreshLoadedStatistics();
-                ApplyChatLists(settings.Phrases, orderedScenarios);
+                ApplyChatLists(orderedScenarios);
             }, token).ConfigureAwait(false);
 
             if (stale)
@@ -781,6 +791,7 @@ internal sealed partial class ChatController : ShellController
         _askedId = null;
         _editingRecordId = null;
         _streamingRecords.Clear();
+        _infoMessageId = null;
         _draftGenerationId = null;
         _draftContinuations.Clear();
         _stageHiddenByUser = false;
@@ -812,6 +823,7 @@ internal sealed partial class ChatController : ShellController
         _askedId = null;
         _editingRecordId = null;
         _streamingRecords.Clear();
+        _infoMessageId = null;
         _draftGenerationId = null;
         _draftContinuations.Clear();
         _stageHiddenByUser = false;
@@ -884,14 +896,22 @@ internal sealed partial class ChatController : ShellController
             actions.Add(new MenuItem { Id = "message-history-separator", Kind = UIMenuItemKind.Separator });
         }
 
-        actions.Add(Entry(BranchAction, AppIcons.Branch, "chatai.chat.branch"));
-        actions.Add(Entry(DeleteFromAction, AppIcons.DeleteFrom, "chatai.chat.delete-from"));
+        actions.Add(new MenuItem { Id = BranchAction, Title = "chatai.chat.branch", Icon = AppIcons.Outline(AppIcons.Branch), Enabled = false });
 
         if (role == MessageRole.Character && !greeting)
-        {
-            actions.Add(new MenuItem { Id = "message-info-separator", Kind = UIMenuItemKind.Separator });
             actions.Add(new MenuItem { Id = InfoAction, Title = "chatai.chat.info", Icon = AppIcons.Outline(AppIcons.Info), Enabled = false });
-        }
+
+        actions.Add(new MenuItem { Id = "message-delete-separator", Kind = UIMenuItemKind.Separator });
+        actions.Add(new MenuItem
+        {
+            Id = DeleteFromAction,
+            Title = "chatai.chat.delete-from",
+            Icon = AppIcons.Outline(AppIcons.DeleteFrom),
+            TitleColor = UIThemeColor.Danger,
+            IconColor = UIThemeColor.Danger,
+            Enabled = false
+        });
+        actions.Add(UIMenuItems.Delete(DeleteAction));
     }
 
     private bool IsGreeting(string messageId)
@@ -935,52 +955,50 @@ internal sealed partial class ChatController : ShellController
         item.TokenCount = tokens > 0 ? tokens.ToString(CultureInfo.InvariantCulture) : string.Empty;
         item.TokenCountTooltip = tokens > 0 ? UIPhrase.Of("chatai.chat.tokens.tooltip", ("count", tokens), ("counts", ShortCountsPhrase(counts))) : null;
         item.TokenCountVisibility = tokens > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
-        ApplySwipeState(item, message, EffectiveGreetingSwipeHostId());
+        ApplySwipeState(item, message);
+
+        var hasFollowing = !_generating && _chat is { Messages.Count: > 1 } chat && chat.Messages[^1].Id != message.Id;
+        SyncFollowingActions(item, hasFollowing);
 
         var hasInfo = generation is not null;
 
         if (item.Actions.TryGet(InfoAction, out MenuItem? info))
-        {
             info.Enabled = hasInfo;
-        }
         else if (hasInfo)
-        {
-            item.Actions.Add(new MenuItem { Id = "message-info-separator", Kind = UIMenuItemKind.Separator });
-            item.Actions.Add(Entry(InfoAction, AppIcons.Info, "chatai.chat.info"));
-        }
+            InsertBeforeSeparator(item.Actions, "message-delete-separator", Entry(InfoAction, AppIcons.Info, "chatai.chat.info"));
 
         SyncRecords(item);
     }
 
-    private string? EffectiveGreetingSwipeHostId()
-        => _generating || _chat is null ? null : ChatEditing.GreetingSwipeHostId(_chat.Messages);
-
-    private void ApplySwipeState(ChatMessageItem item, ChatMessage message, string? greetingHostId)
+    private void ApplySwipeState(ChatMessageItem item, ChatMessage message)
     {
-        ChatMessage swipeSource = message;
+        var chosen = Math.Clamp(message.Chosen, 0, Math.Max(0, message.Variants.Count - 1));
+        var label = string.Create(CultureInfo.InvariantCulture, $"{chosen + 1}/{message.Variants.Count}");
 
-        if (greetingHostId is not null && _chat is { Messages.Count: > 0 } chat)
+        item.ShowVariants(label, message.Variants.Count > 1, !_generating && chosen > 0, !_generating && chosen < message.Variants.Count - 1);
+    }
+
+    private static void SyncFollowingActions(ChatMessageItem item, bool hasFollowing)
+    {
+        if (item.Actions.TryGet(BranchAction, out MenuItem? branch))
+            branch.Enabled = hasFollowing;
+
+        if (item.Actions.TryGet(DeleteFromAction, out MenuItem? deleteFrom))
+            deleteFrom.Enabled = hasFollowing;
+    }
+
+    private static void InsertBeforeSeparator(RecursiveCollection<MenuItem> actions, string separatorId, MenuItem item)
+    {
+        for (var i = 0; i < actions.Count; i++)
         {
-            if (message.Id == greetingHostId)
+            if (actions[i].Id == separatorId)
             {
-                swipeSource = chat.Messages[0];
-            }
-            else if (message.Id == chat.Messages[0].Id)
-            {
-                item.SwipeVisibility = UIVisibility.Collapsed;
-                item.HasPrevious = false;
-                item.HasNext = false;
-                item.SyncFooterVisibility();
+                actions.Insert(i, item);
                 return;
             }
         }
 
-        var chosen = Math.Clamp(swipeSource.Chosen, 0, Math.Max(0, swipeSource.Variants.Count - 1));
-        item.VariantLabel = string.Create(CultureInfo.InvariantCulture, $"{chosen + 1}/{swipeSource.Variants.Count}");
-        item.SwipeVisibility = swipeSource.Variants.Count > 1 ? UIVisibility.Visible : UIVisibility.Collapsed;
-        item.HasPrevious = !_generating && chosen > 0;
-        item.HasNext = !_generating && chosen < swipeSource.Variants.Count - 1;
-        item.SyncFooterVisibility();
+        actions.Add(item);
     }
 
     private void ShowLastActions()
@@ -1148,8 +1166,6 @@ internal sealed partial class ChatController : ShellController
 
     private void RefreshRealizedMessages()
     {
-        var greetingHostId = EffectiveGreetingSwipeHostId();
-
         foreach (ChatMessageItem item in Messages.Items)
         {
             if (ReferenceEquals(item, Messages.Live))
@@ -1157,22 +1173,19 @@ internal sealed partial class ChatController : ShellController
                 item.CanOpenAuthor = false;
                 item.ToolsVisibility = UIVisibility.Visible;
                 item.ToolsEnabled = false;
-                item.HasPrevious = false;
-                item.HasNext = false;
+                SyncFollowingActions(item, hasFollowing: false);
 
                 if (_chat?.Messages.FirstOrDefault(message => message.Id == item.Id) is ChatMessage liveMessage)
                 {
                     var total = _liveKind == ReplyKind.Variant ? liveMessage.Variants.Count + 1 : liveMessage.Variants.Count;
                     var currentIndex = _liveKind == ReplyKind.Variant ? total : Math.Clamp(liveMessage.Chosen, 0, Math.Max(0, liveMessage.Variants.Count - 1)) + 1;
-                    item.VariantLabel = string.Create(CultureInfo.InvariantCulture, $"{currentIndex}/{total}");
-                    item.SwipeVisibility = total > 1 ? UIVisibility.Visible : UIVisibility.Collapsed;
+                    item.ShowVariants(string.Create(CultureInfo.InvariantCulture, $"{currentIndex}/{total}"), total > 1, hasPrevious: false, hasNext: false);
                 }
                 else
                 {
-                    item.SwipeVisibility = UIVisibility.Collapsed;
+                    item.ShowVariants(string.Empty, hasVariants: false, hasPrevious: false, hasNext: false);
                 }
 
-                item.SyncFooterVisibility();
                 continue;
             }
 
@@ -1180,8 +1193,11 @@ internal sealed partial class ChatController : ShellController
             item.ToolsVisibility = !_generating && _editingId == item.Id ? UIVisibility.Collapsed : UIVisibility.Visible;
             item.ToolsEnabled = !_generating;
 
-            if (_chat?.Messages.FirstOrDefault(message => message.Id == item.Id) is ChatMessage current)
-                ApplySwipeState(item, current, greetingHostId);
+            var index = _chat is null ? -1 : ChatEditing.IndexOf(_chat.Messages, item.Id);
+            SyncFollowingActions(item, !_generating && index >= 0 && index < _chat!.Messages.Count - 1);
+
+            if (index >= 0)
+                ApplySwipeState(item, _chat!.Messages[index]);
         }
     }
 

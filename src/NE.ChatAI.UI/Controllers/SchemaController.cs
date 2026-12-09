@@ -11,10 +11,10 @@ using NE.ChatAI.Storage;
 namespace NE.ChatAI.Controllers;
 
 /// <summary>Displays how personas, characters and worlds are bound on a layered graph and opens any card's editor dialog on click.</summary>
-internal sealed partial class WorldsController : ShellController
+internal sealed partial class SchemaController : ShellController
 {
-    public const string PageId = "chatai-worlds-page";
-    public const string CanvasId = "chatai-worlds-graph";
+    public const string PageId = "chatai-schema-page";
+    public const string CanvasId = "chatai-schema-graph";
     public const string CharacterNodePrefix = "character:";
     public const string PersonaNodePrefix = "persona:";
     public const string WorldNodePrefix = "world:";
@@ -122,8 +122,8 @@ internal sealed partial class WorldsController : ShellController
                 AddLink(personaLinks, effectivePersonaId, PersonaNodePrefix + effectivePersonaId, characterNodeId);
         }
 
-        var characterLabel = Context.Translate("chatai.worlds.kind.character") ?? "Character";
-        var personaLabel = Context.Translate("chatai.worlds.kind.persona") ?? "Persona";
+        var characterLabel = Context.Translate("chatai.schema.kind.character") ?? "Character";
+        var personaLabel = Context.Translate("chatai.schema.kind.persona") ?? "Persona";
         var activeBadge = Context.Translate("chatai.chats.active") ?? "active";
         var defaultBadge = Context.Translate("chatai.chats.default") ?? "default";
         List<UIGraphNode> desired = [with(worlds.Length + personas.Length + characters.Length)];
@@ -132,7 +132,7 @@ internal sealed partial class WorldsController : ShellController
         {
             var nodeId = WorldNodePrefix + stored.Id;
             var enabledArticles = stored.Document.Articles.Count(static article => article.Enabled);
-            var worldKind = Context.Translate(UIPhrase.Of("chatai.worlds.kind.world", ("count", enabledArticles))) ?? $"World · {enabledArticles}";
+            var worldKind = Context.Translate(UIPhrase.Of("chatai.schema.kind.world", ("count", enabledArticles))) ?? $"World · {enabledArticles}";
 
             desired.Add(new UIGraphNode(nodeId)
             {
@@ -259,8 +259,4 @@ internal sealed partial class WorldsController : ShellController
             ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
             : UICommandResult.Ok([]);
     }
-
-    [UICommand]
-    public UICommandResult CreateFromGraph(string kind)
-        => AskCreateCardOf(kind);
 }

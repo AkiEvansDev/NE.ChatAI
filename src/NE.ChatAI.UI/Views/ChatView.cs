@@ -11,8 +11,8 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
     private const double ChatColumnWidth = ChatWidth + 32;
     private const double AvatarSize = 40;
 
-    // Matches the small header action buttons so the author line and tools share a stable 28px band.
-    private const double MessageHeaderHeight = 28;
+    // Matches the small header action buttons so the author line and tools share a stable 24px band.
+    private const double MessageHeaderHeight = 24;
 
     // Reserves the avatar height, gap and token caption (40 + 2 + 16) before tokens are counted.
     private const double AuthorColumnHeight = 58;
@@ -145,7 +145,8 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     CreateLoading(),
                     CreateMessageText().BindVisibility<ChatMessageItem>(static x => x.TextVisibility, UIBindingScope.Relative),
                     CreateEditor(),
-                    CreateMessageFooter()
+                    CreateRecords(),
+                    CreateVariantBar()
                 )
                 .SetPlacement(2, 2, 23, 1)
             );
@@ -193,8 +194,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .BindEnabled<ChatMessageItem>(static x => x.ToolsEnabled, UIBindingScope.Relative),
                 CreateMessageMenu(),
                 HeaderButton(UIIconButtons.Done(), static x => x.EditorVisibility, nameof(ChatController.SaveEditAsync)),
-                HeaderButton(UIIconButtons.Cancel(), static x => x.EditorVisibility, nameof(ChatController.CancelEditAsync)),
-                HeaderButton(UIIconButtons.Delete(), static x => x.EditorVisibility, nameof(ChatController.AskDeleteAsync))
+                HeaderButton(UIIconButtons.Cancel(), static x => x.EditorVisibility, nameof(ChatController.CancelEditAsync))
             )
             .SetMinHeight(UILayoutLength.Absolute(MessageHeaderHeight));
 
@@ -218,7 +218,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .BindText<ChatMessageItem>(static x => x.Thought, UIBindingScope.Relative)
                     .SetLineBreaks(true)
                 )
-                .SetMargin(UIThickness.All(0, -4, 0, 0))
+                .SetMargin(UIThickness.All(0, -2, 0, 0))
             )
             .BindVisibility<ChatMessageItem>(static x => x.ThoughtVisibility, UIBindingScope.Relative)
             .SetMargin(UIThickness.All(0, 0, 0, 8));
@@ -257,22 +257,17 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
             .OnEscape(nameof(ChatController.CancelEditAsync), UIAction.ArgCurrentItemKey("messageId"))
             .BindVisibility<ChatMessageItem>(static x => x.EditorVisibility, UIBindingScope.Relative);
 
-    private static ContainerComponent CreateMessageFooter()
-        => new ContainerComponent()
-            .BindVisibility<ChatMessageItem>(static x => x.FooterVisibility, UIBindingScope.Relative)
-            .AddChild(CreateRecords().SetPlacement(1, 1, 24, 1))
-            .AddChild(CreateVariantBar().SetPlacement(1, 1, 24, 1));
-
     private static ItemsViewComponent CreateRecords()
         => new ItemsViewComponent(ChatController.MessageRecordsId)
             .SetVerticalScroll(UIScrollMode.Disabled)
+            .BindVisibility<ChatMessageItem>(static x => x.FooterVisibility, UIBindingScope.Relative)
             .BindItems<ChatMessageItem>(static x => x.Records, UIBindingScope.Relative)
             .SetSpacing(6)
             .SetShowEmptyTemplate(false)
             .SetTemplate(UIPage.BoundFold<ChatRecordItem>(static x => x.Title, UIBindingScope.Relative, false)
                 .SetContent(new ContainerComponent()
                     .SetColumn(24, UIGridUnit.Auto())
-                    .SetMargin(UIThickness.All(0, -4, 0, 0))
+                    .SetMargin(UIThickness.All(0, -2, 0, 0))
                     .AddChild(CreateFoldQuote(new MarkdownDisplayComponent()
                                 .BindText<ChatRecordItem>(static x => x.Text, UIBindingScope.Relative)
                                 .SetLineBreaks(true)
@@ -319,10 +314,9 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .SetVerticalAlignment(UIAlignment.Center),
                 SwipeArrow(AppIcons.Next, "chatai.chat.next", nameof(ChatController.NextVariantAsync), static x => x.HasNext)
             )
-            .SetGlyphEdge(UIAlignment.End)
-            .SetHorizontalAlignment(UIAlignment.End)
-            .SetVerticalAlignment(UIAlignment.Start)
-            .SetMargin(UIThickness.All(0, -6, 0, -6))
+            .SetGlyphEdge(UIAlignment.Start)
+            .SetHorizontalAlignment(UIAlignment.Start)
+            .SetVerticalAlignment(UIAlignment.Center)
             .BindVisibility<ChatMessageItem>(static x => x.SwipeVisibility, UIBindingScope.Relative);
 
     private static ButtonComponent SwipeArrow(string icon, string label, string command, Expression<Func<ChatMessageItem, object?>> enabled)
@@ -344,6 +338,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                 new TextAreaComponent(ChatController.ComposerId)
                     .SetAppearance(UIInputAppearance.Ghost)
                     .SetShowFocusEdge(false)
+                    .SetMargin(UIThickness.Symmetric(-8, 0))
                     .SetPlaceholder("chatai.chat.placeholder")
                     .SetRows(1)
                     .SetAutoGrow(8)
@@ -394,7 +389,6 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
             .SetVerticalAlignment(UIAlignment.Center)
             .SetPopupPlacement(UIPopupPlacement.TopEnd)
             .BindItems<ChatController>(static x => x.Extras)
-            .OnItemClick(ChatController.PhrasesAction, InsertTextEffect.CurrentItemValue(ChatController.ComposerId))
             .OnItemClick(nameof(ChatController.ExtraActionAsync), UIAction.ArgCurrentItemKey("action"));
 
     private static ButtonComponent CreateSendDraftButton()
@@ -454,7 +448,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
             ChatStatisticsDialogs.CreateChatStatistics(),
             ChatStatisticsDialogs.CreateMessageInfo(),
             CreatePromptDialog(),
-            UIDialogs.Create(ChatController.NoteDialogKey, "chatai.chat.note.title", UILayout.Stack(16,
+            UIDialogs.Create(ChatController.NoteDialogKey, "chatai.chat.note.title", UILayout.Stack(12,
                     UIText.Note("chatai.chat.note.description"),
                     SettingsEditors.MacroInput("chatai.chat.note.note", 8)
                         .BindValue<ChatController>(static x => x.ChatNote)
@@ -484,6 +478,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .SetWrapLines(true)
                     .SetStatusBar(false)
                     .SetLineNumbers(true)
+                    .SetShowSearchButton()
                     .SetCompletions(false)
                     .SetIsReadOnly(true)
                     .SetHeight(UILayoutLength.Fill())

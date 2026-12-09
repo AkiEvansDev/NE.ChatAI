@@ -18,6 +18,9 @@ internal sealed partial class SecretItem : RecursiveObservable, IBindableItem
     public partial string Name { get; set; } = string.Empty;
 
     [RecursiveMember]
+    public partial string Source { get; set; } = string.Empty;
+
+    [RecursiveMember]
     public partial UIVisibility DeleteVisibility { get; set; } = UIVisibility.Visible;
 }
 
@@ -63,6 +66,11 @@ internal sealed partial class SettingsController
             {
                 Id = info.Name,
                 Name = info.Name,
+                Source = info.FromEnvironment && info.Stored
+                    ? "chatai.secrets.source.both"
+                    : info.FromEnvironment
+                        ? "chatai.secrets.source.environment"
+                        : "chatai.secrets.source.file",
                 DeleteVisibility = info.Stored ? UIVisibility.Visible : UIVisibility.Collapsed
             });
             SecretOptions.Add(new OptionItem { Id = info.Name, Title = info.Name, IsContent = true });

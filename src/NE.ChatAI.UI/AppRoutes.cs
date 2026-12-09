@@ -17,7 +17,7 @@ internal static class AppRoutes
     public const string Plugins = "/plugins";
 
     /// <summary>Layered graph of personas, characters and the worlds they are bound to.</summary>
-    public const string Worlds = "/worlds";
+    public const string Schema = "/schema";
 
     /// <summary>The PIN unlock page shown when a network PIN is configured.</summary>
     public const string Pin = "/pin";

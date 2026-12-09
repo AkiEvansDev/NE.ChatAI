@@ -86,7 +86,7 @@ internal static class SettingsEditors
     ];
 
     public static StackPanelComponent CreateGeneral()
-        => UILayout.Stack(16,
+        => UILayout.Stack(12,
             Card(null,
                 UIForm.Row(
                     new LanguageSwitcherComponent().AsField(),
@@ -113,7 +113,7 @@ internal static class SettingsEditors
         => UICard.Create(
             "chatai.settings.pin.title",
             null,
-            UILayout.Stack(12,
+            UILayout.Stack(10,
                 UIText.Note().BindDescription<SettingsController>(static x => x.PinStatus),
                 UILayout.Ends(
                     new TextInputComponent(SettingsController.PinInputId)
@@ -134,7 +134,7 @@ internal static class SettingsEditors
         );
 
     private static CardComponent Card(string? title, params IVisualComponent[] fields)
-        => UICard.Create(title is null ? null : new UIPhrase(title), null, UILayout.Stack(16, fields));
+        => UICard.Create(title is null ? null : new UIPhrase(title), null, UILayout.Stack(12, fields));
 
     public static StackPanelComponent CreateConnection()
     {
@@ -200,26 +200,29 @@ internal static class SettingsEditors
     {
         RecursivePath path = RecursivePath.FromExpression(editor);
 
-        return UILayout.Stack(16,
-            new SelectComponent()
-                .SetTitle("chatai.settings.document")
-                .SetGroupTemplate(new DefaultGroupTemplate())
-                .BindOptions(options)
-                .BindValue(path.AppendProperty(nameof(DocumentEditor<,>.Id)))
-                .OnChange(nameof(SettingsController.ShowAsync), UIAction.Arg("kind", kind))
-                .AddTrailingAction(UIIconButtons.New().OnClick(nameof(SettingsController.CreateAsync), UIAction.Arg("kind", kind), UIAction.Arg("copy", false)))
-                .AddTrailingAction(UIIconButtons.More()
-                    .SetItems([
-                        UIMenuItems.Rename(SettingsController.RenameAction),
-                        UIMenuItems.Duplicate(SettingsController.CopyAction),
-                        UIMenuItems.Delete(SettingsController.DeleteAction)
-                    ])
-                    .OnItemClick(nameof(SettingsController.DocumentActionAsync), UIAction.Arg("kind", kind), UIAction.ArgCurrentItemKey("action"))
-                    .BindVisibility(path.AppendProperty(nameof(DocumentEditor<,>.Visibility)))
-                ),
-            UILayout.Stack(16, fields).BindVisibility(path.AppendProperty(nameof(DocumentEditor<,>.Visibility)))
+        return UILayout.Stack(12,
+            DocumentPicker(kind, options, path),
+            UILayout.Stack(12, fields).BindVisibility(path.AppendProperty(nameof(DocumentEditor<,>.Visibility)))
         );
     }
+
+    private static SelectComponent DocumentPicker(string kind, Expression<Func<SettingsController, object?>> options, RecursivePath path)
+        => new SelectComponent()
+            .SetTitle("chatai.settings.document")
+            .SetGroupTemplate(new DefaultGroupTemplate())
+            .BindOptions(options)
+            .BindValue(path.AppendProperty(nameof(DocumentEditor<,>.Id)))
+            .OnChange(nameof(SettingsController.ShowAsync), UIAction.Arg("kind", kind))
+            .AddTrailingAction(UIIconButtons.New().OnClick(nameof(SettingsController.CreateAsync), UIAction.Arg("kind", kind), UIAction.Arg("copy", false)))
+            .AddTrailingAction(UIIconButtons.More()
+                .SetItems([
+                    UIMenuItems.Rename(SettingsController.RenameAction),
+                    UIMenuItems.Duplicate(SettingsController.CopyAction),
+                    UIMenuItems.Delete(SettingsController.DeleteAction)
+                ])
+                .OnItemClick(nameof(SettingsController.DocumentActionAsync), UIAction.Arg("kind", kind), UIAction.ArgCurrentItemKey("action"))
+                .BindVisibility(path.AppendProperty(nameof(DocumentEditor<,>.Visibility)))
+            );
 
     private static TextInputComponent Text(string title, Expression<Func<SettingsController, object?>> value, string kind)
         => new TextInputComponent()
@@ -271,13 +274,13 @@ internal static class SettingsEditors
             Card("chatai.generation.thinking",
                 thinking,
                 UIForm.Row(
-                    Marker("chatai.settings.format.thought-prefix", static x => x.Format.Draft.ThoughtPrefix),
-                    Marker("chatai.settings.format.thought-suffix", static x => x.Format.Draft.ThoughtSuffix)
+                    Marker("chatai.settings.format.thought-prefix", static x => x.Format.Draft.ThoughtPrefix, 2),
+                    Marker("chatai.settings.format.thought-suffix", static x => x.Format.Draft.ThoughtSuffix, 2)
                 ),
                 Switch("chatai.settings.format.thought-opens-reply", static x => x.Format.Draft.ThoughtOpensReply, SettingsController.FormatKind)
                     .SetDescription("chatai.settings.format.thought-opens-reply.hint")
                     .EnabledWhen(thinking),
-                UIForm.Field(Marker("chatai.settings.format.thought-system-mark", static x => x.Format.Draft.ThoughtSystemMark).EnabledWhen(thinking), "chatai.settings.format.thought-system-mark.hint")
+                Marker("chatai.settings.format.thought-system-mark", static x => x.Format.Draft.ThoughtSystemMark).EnabledWhen(thinking)
             )
         );
     }
@@ -285,8 +288,8 @@ internal static class SettingsEditors
     private static ContainerComponent Markers(string title, Expression<Func<SettingsController, object?>> prefix, Expression<Func<SettingsController, object?>> suffix)
         => UIForm.Row(Marker(title, prefix), Marker("chatai.settings.format.suffix", suffix));
 
-    private static TextAreaComponent Marker(string title, Expression<Func<SettingsController, object?>> value)
-        => Area(title, value, SettingsController.FormatKind, 1);
+    private static TextAreaComponent Marker(string title, Expression<Func<SettingsController, object?>> value, int rows = 1)
+        => Area(title, value, SettingsController.FormatKind, rows);
 
     private static TextAreaComponent Area(string title, Expression<Func<SettingsController, object?>> value, string kind, int rows)
         => new TextAreaComponent()
@@ -303,15 +306,36 @@ internal static class SettingsEditors
             .BindValue(value)
             .OnChange(nameof(SettingsController.SaveAsync), UIAction.Arg("kind", kind));
 
-    public static StackPanelComponent CreateSystemPrompt()
-        => Editor(SettingsController.SystemPromptKind, static x => x.SystemPromptOptions, static x => x.SystemPrompt,
-            Card(null,
-                Code("chatai.settings.system-prompt.content", static x => x.SystemPrompt.Draft.Content, SettingsController.SystemPromptKind, 24, expandable: true)
-            )
+    public static ContainerComponent CreateSystemPrompt()
+        => FillEditor(SettingsController.SystemPromptKind, static x => x.SystemPromptOptions, static x => x.SystemPrompt,
+            Code("chatai.settings.system-prompt.content", static x => x.SystemPrompt.Draft.Content, SettingsController.SystemPromptKind, 16)
+                .SetHeight(UILayoutLength.Fill())
+                .SetMinHeight(UILayoutLength.Absolute(320))
+                .SetVerticalAlignment(UIAlignment.Stretch)
         );
 
-    private static CodeInputComponent Code(string title, Expression<Func<SettingsController, object?>> value, string kind, int rows, bool lineNumbers = false, bool expandable = false)
-        => MacroInput(title, rows, lineNumbers, expandable)
+    private static ContainerComponent FillEditor<T, TDraft>(string kind, Expression<Func<SettingsController, object?>> options, Expression<Func<SettingsController, DocumentEditor<T, TDraft>>> editor, CodeInputComponent field)
+        where T : NamedDocument
+        where TDraft : RecursiveObservable, IDocumentDraft<T>, new()
+    {
+        RecursivePath path = RecursivePath.FromExpression(editor);
+
+        return new ContainerComponent()
+            .SetHeight(UILayoutLength.Fill())
+            .SetRow(1, UIGridUnit.Auto())
+            .AddRow(UIGridUnit.Star())
+            .AddChild(DocumentPicker(kind, options, path)
+                .SetMargin(UIThickness.All(0, 0, 0, 12))
+                .SetPlacement(1, 1, 24, 1)
+            )
+            .AddChild(field
+                .BindVisibility(path.AppendProperty(nameof(DocumentEditor<,>.Visibility)))
+                .SetPlacement(1, 2, 24, 1)
+            );
+    }
+
+    private static CodeInputComponent Code(string title, Expression<Func<SettingsController, object?>> value, string kind, int rows, bool lineNumbers = false)
+        => MacroInput(title, rows, lineNumbers)
             .BindValue(value)
             .OnChange(nameof(SettingsController.SaveAsync), UIAction.Arg("kind", kind));
 
@@ -328,10 +352,15 @@ internal static class SettingsEditors
             .SetCompletionItems(MacroCompletions);
 
         if (title is not null)
+        {
             _ = input.SetTitle(title);
 
+            if (rows >= 12)
+                _ = input.SetShowSearchButton();
+        }
+
         if (expandable)
-            _ = input.SetExpandable(static expand => expand.SetWidth(UIColumnWidth.Wide).SetLineNumbers(true).SetAppearance(UIInputAppearance.Ghost));
+            _ = input.SetExpandable(static expand => expand.SetWidth(UIColumnWidth.Wide).SetLineNumbers(true).SetShowSearchButton().SetAppearance(UIInputAppearance.Ghost));
 
         return input;
     }
@@ -488,27 +517,6 @@ internal static class SettingsEditors
                 .OnChange(nameof(SettingsController.SaveAuthorsNoteAsync))
         );
 
-    public static CardComponent CreatePhrases()
-        => Card(null,
-            UIText.Note("chatai.settings.phrases.description"),
-            new ItemsViewComponent()
-                .SetVerticalScroll(UIScrollMode.Disabled)
-                .BindItems<SettingsController>(static x => x.Phrases)
-                .SetSpacing(12)
-                .ConfigureDefaultEmptyTemplate(empty => empty.SetTitle("chatai.settings.phrases.none").SetTitleWrap(true))
-                .SetTemplate(new TextAreaComponent()
-                    .SetPlaceholder("chatai.settings.phrases.placeholder")
-                    .SetRows(2)
-                    .SetAutoGrow(8)
-                    .BindValue<PhraseItem>(static x => x.Text, UIBindingScope.Relative)
-                    .OnChange(nameof(SettingsController.SavePhrasesAsync))
-                    .AddTrailingAction(UIIconButtons.Delete().OnClick(nameof(SettingsController.RemovePhraseAsync), UIAction.ArgCurrentItemKey("phraseId")))
-                ),
-            UIButtons.Ghost("chatai.settings.phrases.add", UIStandardAction.Add.Icon)
-                .OnClick(nameof(SettingsController.AddPhrase))
-                .SetHorizontalAlignment(UIAlignment.Start)
-        );
-
     public static CardComponent CreateGallery()
         => Card(null,
             PictureFields.Gallery<SettingsController>(
@@ -524,46 +532,45 @@ internal static class SettingsEditors
         );
 
     public static CardComponent CreateSecrets()
-        => Card(null,
+    {
+        TextComponent slugText = UIText.Body()
+            .BindTitle<SecretItem>(static x => x.Name, UIBindingScope.Relative)
+            .AsContent(TextComponent.TitleProperty);
+
+        return Card(null,
             UIText.Note("chatai.secrets.description"),
             new TextInputComponent(SettingsController.SecretSearchId)
                 .SetSearch()
                 .SetDebounceMilliseconds(200)
                 .AddTrailingAction(UIIconButtons.New().OnClick(nameof(SettingsController.AskCreateSecret))),
-            new ItemsViewComponent()
+            new TableComponent()
                 .SetVerticalScroll(UIScrollMode.Disabled)
                 .BindItems<SettingsController>(static x => x.Secrets)
                 .FilterBy<SecretItem>(SettingsController.SecretSearchId, IInputComponent.ValueProperty, static x => x.Name)
-                .SetSpacing(8)
                 .ConfigureDefaultEmptyTemplate(empty => empty.SetTitle("chatai.secrets.none").SetTitleWrap(true))
-                .SetTemplate(CreateSecretRow())
-        );
-
-    private static ContainerComponent CreateSecretRow()
-    {
-        TextComponent slugText = new TextComponent()
-            .BindTitle<SecretItem>(static x => x.Name, UIBindingScope.Relative)
-            .AsSubtitle()
-            .AsContent(TextComponent.TitleProperty);
-
-        return UILayout.Ends(
-            slugText,
-            UIIconButtons.Edit()
-                .SetSize(UISize.Small)
-                .OnClick(nameof(SettingsController.AskEditSecret), UIAction.ArgCurrentItemKey("secretId")),
-            UIIconButtons.Copy()
-                .SetSize(UISize.Small)
-                .InteractOn(EventNames.Click, CopyToClipboardEffect.ValueOf(slugText))
-                .InteractOn(EventNames.Click, new ShowNotificationEffect("chatai.copied", UIColorStyle.Success)),
-            UIIconButtons.Delete()
-                .SetSize(UISize.Small)
-                .BindVisibility<SecretItem>(static x => x.DeleteVisibility, UIBindingScope.Relative)
-                .OnClick(nameof(SettingsController.DeleteSecretAsync), UIAction.ArgCurrentItemKey("secretId"))
+                .AddColumn("chatai.secrets.column.name", slugText, width: UIGridUnit.Star(1))
+                .AddColumn("chatai.secrets.column.source", UIText.Body().Muted().BindTitle<SecretItem>(static x => x.Source, UIBindingScope.Relative))
+                .AddColumn(UIPhrase.Text(string.Empty), UILayout.Row(0,
+                        UIIconButtons.Edit()
+                            .SetSize(UISize.Small)
+                            .OnClick(nameof(SettingsController.AskEditSecret), UIAction.ArgCurrentItemKey("secretId")),
+                        UIIconButtons.Copy()
+                            .SetSize(UISize.Small)
+                            .InteractOn(EventNames.Click, CopyToClipboardEffect.ValueOf(slugText))
+                            .InteractOn(EventNames.Click, new ShowNotificationEffect("chatai.copied", UIColorStyle.Success)),
+                        UIIconButtons.Delete()
+                            .SetSize(UISize.Small)
+                            .BindVisibility<SecretItem>(static x => x.DeleteVisibility, UIBindingScope.Relative)
+                            .OnClick(nameof(SettingsController.DeleteSecretAsync), UIAction.ArgCurrentItemKey("secretId"))
+                    )
+                    .SetHorizontalAlignment(UIAlignment.End),
+                    alignment: UITextAlignment.End
+                )
         );
     }
 
     public static StackPanelComponent CreateImport()
-        => UILayout.Stack(16,
+        => UILayout.Stack(12,
             Card("chatai.import.title",
                 UIText.Note("chatai.import.description"),
                 new FileInputComponent()

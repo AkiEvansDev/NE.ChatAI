@@ -20,6 +20,7 @@ internal sealed partial class ChatController
     public const string VariantAction = "variant";
     public const string ContinueAction = "continue";
     public const string DeleteFromAction = "delete-from";
+    public const string DeleteAction = "delete";
     public const string BranchAction = "branch";
 
     private string? _editingId;
@@ -232,30 +233,6 @@ internal sealed partial class ChatController
         }, cancellationToken).ConfigureAwait(false);
 
     [UICommand]
-    public Task<UICommandResult> AskDeleteAsync(string messageId, CancellationToken cancellationToken)
-        => AskAsync(messageId, DeleteDialogKey, cancellationToken);
-
-    private async Task<UICommandResult> AskAsync(string messageId, string dialogKey, CancellationToken cancellationToken)
-    {
-        var busy = false;
-        var held = false;
-
-        await Context.Runtime.InvokeAsync(() =>
-        {
-            busy = _generating;
-            held = !busy && _chat?.Messages.Any(message => message.Id == messageId) == true;
-
-            if (held)
-                _askedId = messageId;
-        }, cancellationToken).ConfigureAwait(false);
-
-        if (busy)
-            return Notify("chatai.chat.busy", UIColorStyle.Info);
-
-        return held ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)]) : UICommandResult.Ok();
-    }
-
-    [UICommand]
     public async Task<UICommandResult> MessageActionAsync(string action, string messageId, CancellationToken cancellationToken)
     {
         switch (action)
@@ -265,7 +242,7 @@ internal sealed partial class ChatController
 
                 await Context.Runtime.InvokeAsync(() => followed = _chat is not null && _chat.Messages.Count > 0 && _chat.Messages[^1].Id != messageId, cancellationToken).ConfigureAwait(false);
 
-                return followed ? await AskAsync(messageId, RefreshDialogKey, cancellationToken).ConfigureAwait(false) : await ReplyAgainAsync(messageId, ReplyKind.Remake, cancellationToken).ConfigureAwait(false);
+                return followed ? await AskAsync(messageId, RefreshDialogKey, requireFollowing: true, cancellationToken).ConfigureAwait(false) : await ReplyAgainAsync(messageId, ReplyKind.Remake, cancellationToken).ConfigureAwait(false);
 
             case VariantAction:
                 var greeting = false;
@@ -275,7 +252,10 @@ internal sealed partial class ChatController
                 return greeting ? await OpenEditorAsync(messageId, asNew: true, cancellationToken).ConfigureAwait(false) : await ReplyAgainAsync(messageId, ReplyKind.Variant, cancellationToken).ConfigureAwait(false);
 
             case DeleteFromAction:
-                return await AskAsync(messageId, DeleteFromDialogKey, cancellationToken).ConfigureAwait(false);
+                return await AskAsync(messageId, DeleteFromDialogKey, requireFollowing: true, cancellationToken).ConfigureAwait(false);
+
+            case DeleteAction:
+                return await AskAsync(messageId, DeleteDialogKey, requireFollowing: false, cancellationToken).ConfigureAwait(false);
 
             case BranchAction:
                 return await BranchAsync(messageId, cancellationToken).ConfigureAwait(false);
@@ -286,6 +266,27 @@ internal sealed partial class ChatController
             default:
                 return UICommandResult.Ok();
         }
+    }
+
+    private async Task<UICommandResult> AskAsync(string messageId, string dialogKey, bool requireFollowing, CancellationToken cancellationToken)
+    {
+        var busy = false;
+        var held = false;
+
+        await Context.Runtime.InvokeAsync(() =>
+        {
+            busy = _generating;
+            var index = !busy ? IndexOf(messageId) : -1;
+            held = index >= 0 && (!requireFollowing || (_chat is not null && index < _chat.Messages.Count - 1));
+
+            if (held)
+                _askedId = messageId;
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (busy)
+            return Notify("chatai.chat.busy", UIColorStyle.Info);
+
+        return held ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)]) : UICommandResult.Ok();
     }
 
     private async Task<UICommandResult> ReplyAgainAsync(string messageId, ReplyKind kind, CancellationToken cancellationToken)
@@ -355,7 +356,9 @@ internal sealed partial class ChatController
         await Context.Runtime.InvokeAsync(() =>
         {
             busy = _generating;
-            chat = _chat;
+
+            if (!busy && _chat is { Messages.Count: > 1 } current && IndexOf(messageId) is >= 0 and var at && at < current.Messages.Count - 1)
+                chat = current;
         }, cancellationToken).ConfigureAwait(false);
 
         if (busy)
@@ -408,9 +411,7 @@ internal sealed partial class ChatController
             if (busy || _chat is null)
                 return;
 
-            var targetId = EffectiveGreetingSwipeHostId() == messageId ? _chat.Messages[0].Id : messageId;
-
-            if (_chat.Messages.FirstOrDefault(message => message.Id == targetId) is not ChatMessage message)
+            if (_chat.Messages.FirstOrDefault(message => message.Id == messageId) is not ChatMessage message)
                 return;
 
             var index = message.Chosen + step;
@@ -419,20 +420,20 @@ internal sealed partial class ChatController
                 return;
 
             Chat previous = _chat;
-            var at = IndexOf(targetId);
-            var followed = _chat.Messages[^1].Id != targetId || message.Variants[index].Tail is not null;
+            var at = IndexOf(messageId);
+            var followed = _chat.Messages[^1].Id != messageId || message.Variants[index].Tail is not null;
 
             chatId = OpenChatId;
-            _chat = changed = ChatEditing.Choose(_chat, targetId, index);
+            _chat = changed = ChatEditing.Choose(_chat, messageId, index);
 
             if (followed && at >= 0)
-                SyncTailAfter(targetId, previous.Messages, at + 1);
+                SyncTailAfter(messageId, previous.Messages, at + 1);
 
             RefreshVisuals();
             RefreshRealizedMessages();
             RefreshRealizedRecords();
             RefreshLoadedStatistics();
-            ShowMessage(targetId);
+            ShowMessage(messageId);
             ShowLastActions();
         }, cancellationToken).ConfigureAwait(false);
 
@@ -447,13 +448,13 @@ internal sealed partial class ChatController
 
     [UICommand]
     public Task<UICommandResult> DeleteMessageAsync(CancellationToken cancellationToken)
-        => DeleteAsync(DeleteDialogKey, fromHere: false, cancellationToken);
+        => DeleteAsync(DeleteDialogKey, after: false, cancellationToken);
 
     [UICommand]
     public Task<UICommandResult> DeleteFromAsync(CancellationToken cancellationToken)
-        => DeleteAsync(DeleteFromDialogKey, fromHere: true, cancellationToken);
+        => DeleteAsync(DeleteFromDialogKey, after: true, cancellationToken);
 
-    private async Task<UICommandResult> DeleteAsync(string dialogKey, bool fromHere, CancellationToken cancellationToken)
+    private async Task<UICommandResult> DeleteAsync(string dialogKey, bool after, CancellationToken cancellationToken)
     {
         string? chatId = null;
         Chat? changed = null;
@@ -467,10 +468,14 @@ internal sealed partial class ChatController
                 return;
 
             var at = IndexOf(messageId);
-            string[] gone = at < 0 ? [] : [.. _chat.Messages.Skip(at).Take(fromHere ? int.MaxValue : 1).Select(static message => message.Id)];
+
+            if (at < 0 || (after && at >= _chat.Messages.Count - 1))
+                return;
+
+            string[] gone = after ? [.. _chat.Messages.Skip(at + 1).Select(static message => message.Id)] : [_chat.Messages[at].Id];
 
             chatId = OpenChatId;
-            _chat = changed = fromHere ? ChatEditing.DeleteFrom(_chat, messageId) : ChatEditing.Delete(_chat, messageId);
+            _chat = changed = after ? ChatEditing.DeleteAfter(_chat, messageId) : ChatEditing.Delete(_chat, messageId);
             RefreshVisuals();
             RefreshRealizedRecords();
             RefreshLoadedStatistics();
@@ -486,7 +491,7 @@ internal sealed partial class ChatController
                 }
             }
 
-            if (_chat.Messages.Count > 0 && (Messages.Items.Count == 0 || (!fromHere && at == 0) || (Messages.HasMoreBefore && Messages.Items.Count < WindowSize / 2)))
+            if (_chat.Messages.Count > 0 && (Messages.Items.Count == 0 || (!after && at == 0) || (after && Messages.HasMoreAfter) || (Messages.HasMoreBefore && Messages.Items.Count < WindowSize / 2)))
                 Messages.Reread();
 
             RefreshRealizedMessages();

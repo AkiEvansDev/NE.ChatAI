@@ -24,7 +24,7 @@ internal static class WorldView
                         .SetRow(1, UIGridUnit.Auto())
                         .AddRow(UIGridUnit.Star())
                         .AddChild(CardEditor.CreateHead()
-                            .SetMargin(UIThickness.All(0, 0, 0, 16))
+                            .SetMargin(UIThickness.All(0, 0, 0, 12))
                             .SetPlacement(1, 1, 24, 1)
                         )
                         .AddChild(CardEditor.FillArea<ShellController>("chatai.world.overview", static x => x.CardDescription, expandable: true, hint: "chatai.world.overview.hint")
@@ -33,7 +33,7 @@ internal static class WorldView
                 )
                 .AddTab("articles", "chatai.world.articles",
                     CardEditor.Scroll(
-                        UILayout.Stack(16,
+                        UILayout.Stack(12,
                             UIForm.Field(new NumberInputComponent()
                                     .SetTitle("chatai.world.scan-depth")
                                     .SetShowStepper(true)
@@ -51,7 +51,7 @@ internal static class WorldView
         );
 
     private static StackPanelComponent CreateArticles()
-        => UILayout.Stack(12,
+        => UILayout.Stack(10,
             new TextInputComponent(ArticleSearchId)
                 .SetSearch("chatai.world.article.search")
                 .SetDebounceMilliseconds(200)

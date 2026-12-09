@@ -206,28 +206,6 @@ public static class ChatEditing
         return tail;
     }
 
-    /// <summary>
-    /// Returns the last message id when <paramref name="messages"/> still consists solely of an untouched opening greeting whose root has multiple variants;
-    /// otherwise <c>null</c> so each message shows its own variants.
-    /// </summary>
-    public static string? GreetingSwipeHostId(IReadOnlyList<ChatMessage> messages)
-    {
-        ArgumentNullException.ThrowIfNull(messages);
-
-        if (messages.Count == 0 || messages[0].Variants.Count <= 1 || !IsRootGreeting(messages[0]))
-            return null;
-
-        for (var i = 1; i < messages.Count; i++)
-        {
-            ChatMessage message = messages[i];
-
-            if (!message.Greeting || message.Variants.Count != 1 || message.Current.Generation is not null)
-                return null;
-        }
-
-        return messages[^1].Id;
-    }
-
     /// <summary>Whether <paramref name="firstMessage"/> is an ungenerated opening greeting at position 0.</summary>
     public static bool IsRootGreeting(ChatMessage firstMessage)
     {
@@ -532,6 +510,16 @@ public static class ChatEditing
         => earliestDropped < DateTimeOffset.MaxValue && record.Started > DateTimeOffset.MinValue
             ? record.Started < earliestDropped
             : index <= lastKeptIndex;
+
+    /// <summary>Takes every message after <paramref name="messageId"/> out of the chat, keeping <paramref name="messageId"/> itself.</summary>
+    public static Chat DeleteAfter(Chat chat, string messageId)
+    {
+        ArgumentNullException.ThrowIfNull(chat);
+
+        var at = IndexOf(chat.Messages, messageId);
+
+        return at < 0 || at >= chat.Messages.Count - 1 ? chat : DeleteFrom(chat, chat.Messages[at + 1].Id);
+    }
 
     /// <summary>Takes a message out of the chat with every message after it.</summary>
     public static Chat DeleteFrom(Chat chat, string messageId)

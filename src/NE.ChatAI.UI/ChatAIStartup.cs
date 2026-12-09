@@ -171,7 +171,7 @@ internal sealed class ChatAIStartup : UIStartupBase
         _ = application.SignInView<PinView, PinController>(AppRoutes.Pin);
         _ = application.Route<ChatView, ChatController>(AppRoutes.Home);
         _ = application.Route<SettingsView, SettingsController>(AppRoutes.Settings);
-        _ = application.Route<WorldsView, WorldsController>(AppRoutes.Worlds);
+        _ = application.Route<SchemaView, SchemaController>(AppRoutes.Schema);
         _ = application.Route<ScenarioView, ScenarioController>(AppRoutes.Scenarios);
         _ = application.Route<PluginsView, PluginsController>(AppRoutes.Plugins);
     }

@@ -5,12 +5,30 @@ namespace NE.ChatAI.Views;
 
 internal sealed class SettingsView : ShellView, IUIViewDefinition
 {
+    private const double WideColumnPixels = 1080;
+
     public static string ViewKey => "chatai.settings";
 
     protected override string PageTitle => "chatai.nav.settings";
 
+    protected override UIResponsive<UIThickness> ContentPadding
+        => UIResponsive<UIThickness>.Create(UIThickness.All(12, 4, 12, 16), md: UIThickness.All(24, 8, 24, 24));
+
+    protected override IVisualComponent CreateContent()
+        => new ContainerComponent()
+            .SetRow(1, UIGridUnit.Star())
+            .SetMinHeight(UILayoutLength.Fill())
+            .SetPadding(ContentPadding)
+            .AddChild(CreateTabs()
+                .SetHeight(UILayoutLength.Fill())
+                .SetWidth(UILayoutLength.Fill())
+                .SetMaxWidth(UILayoutLength.Absolute(WideColumnPixels))
+                .SetHorizontalAlignment(UIAlignment.Center)
+                .SetPlacement(1, 1, 24, 1)
+            );
+
     protected override IVisualComponent CreatePage()
-        => UIPage.Column(UIColumnWidth.Wide, CreateTabs(), centered: true);
+        => CreateTabs();
 
     internal static TabsComponent CreateTabs()
         => new TabsComponent(SettingsController.TabsId)
@@ -22,7 +40,6 @@ internal sealed class SettingsView : ShellView, IUIViewDefinition
             .AddTab(SettingsController.PromptsTab, "chatai.settings.prompts", SettingsEditors.CreatePrompt())
             .AddTab(SettingsController.SamplersTab, "chatai.settings.samplers", SettingsEditors.CreateSamplers())
             .AddTab(SettingsController.NotesTab, "chatai.settings.notes", SettingsEditors.CreateAuthorsNote())
-            .AddTab(SettingsController.PhrasesTab, "chatai.settings.phrases", SettingsEditors.CreatePhrases())
             .AddTab(SettingsController.GalleryTab, "chatai.settings.gallery", SettingsEditors.CreateGallery())
             .AddTab(SettingsController.SecretsTab, "chatai.settings.secrets", SettingsEditors.CreateSecrets())
             .AddTab(SettingsController.ImportTab, "chatai.settings.import", SettingsEditors.CreateImport());
@@ -34,7 +51,7 @@ internal sealed class SettingsView : ShellView, IUIViewDefinition
                 SettingsController.RenameDialogKey,
                 static x => x.RenameDialogTitle,
                 null,
-                UILayout.Stack(12,
+                UILayout.Stack(10,
                     new SelectComponent()
                         .SetTitle("chatai.connection.preset")
                         .SetOptions(SettingsController.ConnectionPresetOptions)
@@ -49,7 +66,7 @@ internal sealed class SettingsView : ShellView, IUIViewDefinition
                     .OnClick(nameof(SettingsController.RenameAsync))
             ),
             UIDialogs.BoundForm<SettingsController>(SettingsController.SecretDialogKey, static x => x.SecretDialogTitle, null,
-                UILayout.Stack(12,
+                UILayout.Stack(10,
                     new TextInputComponent()
                         .SetTitle("chatai.secrets.name")
                         .SetPlaceholder("deepl-api-key")

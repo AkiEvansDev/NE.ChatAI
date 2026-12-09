@@ -119,7 +119,7 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
             .BindValue<ScenarioController>(static x => x.GateEnabled)
             .OnChange(nameof(ScenarioController.SaveMetaAsync));
 
-        return UILayout.Stack(16,
+        return UILayout.Stack(12,
                 new SwitchComponent()
                     .SetTitle("chatai.scenarios.enabled")
                     .BindValue<ScenarioController>(static x => x.ScenarioEnabled)
@@ -129,9 +129,9 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
                     .BindValue<ScenarioController>(static x => x.ScenarioPinned)
                     .OnChange(nameof(ScenarioController.SaveMetaAsync)),
                 triggerSelect,
-                UILayout.Stack(12,
+                UILayout.Stack(10,
                         gateSwitch,
-                        UILayout.Stack(12,
+                        UILayout.Stack(10,
                                 Number("chatai.scenarios.gate.chance", static x => x.GateChance, 1, ScenarioGate.DefaultChance, 5),
                                 Number("chatai.scenarios.gate.cooldown", static x => x.GateCooldown, 0, ScenarioGate.MaxTurns, 1),
                                 Number("chatai.scenarios.gate.min-turns", static x => x.GateMinTurns, 0, ScenarioGate.MaxTurns, 1)

@@ -34,9 +34,6 @@ public sealed record AppSettings : Document
     /// <summary>The PIN's hash when one is set; none, and every browser on the network gets in.</summary>
     public string? PinHash { get; init; }
 
-    /// <summary>The reader's quick phrases, inserted into the composer draft from the chat's extras menu.</summary>
-    public IReadOnlyList<string> Phrases { get; init; } = [];
-
     /// <summary>The tags a character is given, each with the colour its badge is drawn in.</summary>
     public IReadOnlyList<TagStyle> Tags { get; init; } = [];
 

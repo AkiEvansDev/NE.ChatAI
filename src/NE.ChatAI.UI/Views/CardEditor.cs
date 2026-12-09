@@ -7,8 +7,8 @@ namespace NE.ChatAI.Views;
 
 internal static class CardEditor
 {
-    private const double AvatarSize = 112;
-    private const double SwatchSize = 40;
+    private const double AvatarSize = 92;
+    private const double SwatchSize = 32;
 
     // Margin on the avatar rather than grid spacing, which would apply across all 24 columns and crush mobile width.
     public static ContainerComponent CreateHead()
@@ -30,7 +30,7 @@ internal static class CardEditor
                     .OnChange(nameof(ShellController.SaveCardAvatarAsync))
                 )
             )
-            .AddChild(UILayout.Stack(12,
+            .AddChild(UILayout.Stack(10,
                     new TextInputComponent()
                         .SetTitle("chatai.card.name")
                         .BindValue<ShellController>(static x => x.CardName)
@@ -93,7 +93,7 @@ internal static class CardEditor
         return container
             .AddRow(UIGridUnit.Auto())
             .AddChild(UIText.Note(hint)
-                .SetMargin(UIThickness.All(0, 6, 0, 0))
+                .SetMargin(UIThickness.All(0, 2, 0, 0))
                 .SetPlacement(1, 2, 24, 1)
             );
     }
@@ -146,7 +146,7 @@ internal static class CardEditor
                     .OnRename(saveCommand);
             })
             .BindExpanded<ArticleItem>(static x => x.Expanded, UIBindingScope.Relative)
-            .SetContent(UILayout.Stack(12, fields));
+            .SetContent(UILayout.Stack(10, fields));
 
         return expander.SetHeaderAction(UILayout.Row(0,
             UIIconButtons.Rename()
@@ -193,7 +193,7 @@ internal static class CardEditor
 
     // Color opacity allows resetting alpha to 0 to restore the default untinted badge.
     private static UIDialog CreateTagsDialog()
-        => UIDialogs.Create(ShellController.TagsDialogKey, "chatai.tags.title", UILayout.Stack(16,
+        => UIDialogs.Create(ShellController.TagsDialogKey, "chatai.tags.title", UILayout.Stack(12,
                 new TextInputComponent()
                     .SetTitle("chatai.tags.new")
                     .BindValue<ShellController>(static x => x.NewTag)

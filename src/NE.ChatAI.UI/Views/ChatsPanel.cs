@@ -60,7 +60,7 @@ internal static class ChatsPanel
         => UILayout.Panes<ShellController>(CreateLists(), CreateCharacterChats(), static x => x.ChatsPanes, stacked: true);
 
     private static StackPanelComponent CreateLists()
-        => UILayout.Stack(12,
+        => UILayout.Stack(10,
             CreateSearch(),
             CreateList("chatai-character-list", ShellController.CharactersList, static x => x.CharacterRows, static x => x.CharactersEmpty, showEdit: true)
                 .OnItemClick(nameof(ShellController.OpenCharacterAsync), UIAction.ArgCurrentItemKey("characterId")),
@@ -165,7 +165,7 @@ internal static class ChatsPanel
             .BindColor<TagBadge>(static x => x.Color, UIBindingScope.Relative);
 
     private static StackPanelComponent CreateCharacterChats()
-        => UILayout.Stack(12,
+        => UILayout.Stack(10,
             CreateChatSearch(),
             new ItemsViewComponent("chatai-chat-list")
                 .SetVerticalScroll(UIScrollMode.Disabled)
@@ -227,9 +227,9 @@ internal static class ChatsPanel
     public static IVisualComponent[] CreateActions()
         =>
         [
-            UIButtons.Icon(AppIcons.Outline(AppIcons.Bindings), "chatai.nav.worlds")
+            UIButtons.Icon(AppIcons.Outline(AppIcons.Schema), "chatai.nav.schema")
                 .SetSize(UISize.Small)
-                .SetUrl(AppRoutes.Worlds)
+                .SetUrl(AppRoutes.Schema)
                 .BindVisibility<ShellController>(static x => x.ChatsPanes.ListVisibility),
             UIIconButtons.Edit()
                 .SetSize(UISize.Small)

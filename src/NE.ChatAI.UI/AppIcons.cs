@@ -16,7 +16,7 @@ internal static class AppIcons
     public const string DeleteFrom = MaterialIcons.DeleteSweep;
     public const string Branch = MaterialIcons.CallSplit;
     public const string Persona = MaterialIcons.AccountCircle;
-    public const string Phrases = MaterialIcons.Quickreply;
+    public const string Messages = MaterialIcons.Quickreply;
     public const string AuthorNotes = MaterialIcons.EditNote;
     public const string Impersonate = MaterialIcons.RecordVoiceOver;
     public const string Tags = MaterialIcons.Sell;
@@ -36,7 +36,7 @@ internal static class AppIcons
     public const string CueMenu = MaterialIcons.Checklist;
     public const string CuePick = MaterialIcons.FactCheck;
     public const string Lock = MaterialIcons.Key;
-    public const string Bindings = MaterialIcons.Schema;
+    public const string Schema = MaterialIcons.Schema;
     public const string Worlds = MaterialIcons.Public;
 
     public static string Outline(string icon)

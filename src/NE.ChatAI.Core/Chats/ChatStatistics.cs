@@ -92,6 +92,8 @@ public static class ChatStatistics
 {
     public const string ReplyBlock = "reply";
     public const string ExtraBlock = "extra";
+    public const string SystemPartBlock = "systemPart";
+    public const string ChatBlock = "chat";
 
     private const double MinSpeedWindowSeconds = 0.01;
     private const double MinPromptSpeedWindowSeconds = 0.004;
@@ -118,7 +120,7 @@ public static class ChatStatistics
     private static readonly HashSet<string> KnownBlockSet = new(OrderedPromptBlocks, StringComparer.Ordinal);
 
     /// <summary>The calls in scope — the active branch's or all of them — numbered and measured for the charts.</summary>
-    public static IReadOnlyList<GenerationCallSummary> SelectCalls(Chat chat, bool allCalls)
+    public static IReadOnlyList<GenerationCallSummary> SelectCalls(Chat chat, bool allCalls, bool includeAuxiliary = true)
     {
         ArgumentNullException.ThrowIfNull(chat);
 
@@ -159,6 +161,9 @@ public static class ChatStatistics
 
             if (kind == GenerationCallKind.Auxiliary)
             {
+                if (!allCalls && !includeAuxiliary)
+                    continue;
+
                 var anchorSurvives = record.AnchorMessage is null || activeMessageIds.Contains(record.AnchorMessage);
                 include |= activeRecordIds.Contains(record.Id) || (!inactiveRecordIds.Contains(record.Id) && lastTurnActive && anchorSurvives);
             }
@@ -474,5 +479,82 @@ public static class ChatStatistics
             shares.Add(new BlockShare(ReplyBlock, replyTokens));
 
         return shares;
+    }
+
+    /// <summary>The latest non-auxiliary dialogue call in <paramref name="calls"/>, or <see langword="null"/> when only auxiliary calls exist.</summary>
+    public static GenerationCallSummary? LatestDialogueCall(IReadOnlyList<GenerationCallSummary> calls)
+    {
+        ArgumentNullException.ThrowIfNull(calls);
+
+        for (var i = calls.Count - 1; i >= 0; i--)
+        {
+            if (calls[i].Kind != GenerationCallKind.Auxiliary)
+                return calls[i];
+        }
+
+        return null;
+    }
+
+    /// <summary>The compact two-part chat breakdown: system/card context plus the dialogue (<c>history + reply</c>).</summary>
+    public static IReadOnlyList<BlockShare> CompactChatSharesOf(IReadOnlyDictionary<string, int> promptTokens, int replyTokens)
+    {
+        ArgumentNullException.ThrowIfNull(promptTokens);
+
+        List<BlockShare> shares = [];
+        var systemPart = SystemPartTokens(promptTokens);
+        var chat = HistoryTokens(promptTokens) + Math.Max(0, replyTokens);
+
+        if (systemPart > 0)
+            shares.Add(new BlockShare(SystemPartBlock, systemPart));
+
+        if (chat > 0)
+            shares.Add(new BlockShare(ChatBlock, chat));
+
+        return shares;
+    }
+
+    /// <summary>The compact three-part message breakdown: system/card context, history, and reply.</summary>
+    public static IReadOnlyList<BlockShare> CompactMessageSharesOf(IReadOnlyDictionary<string, int> promptTokens, int replyTokens)
+    {
+        ArgumentNullException.ThrowIfNull(promptTokens);
+
+        List<BlockShare> shares = [];
+        var systemPart = SystemPartTokens(promptTokens);
+        var history = HistoryTokens(promptTokens);
+
+        if (systemPart > 0)
+            shares.Add(new BlockShare(SystemPartBlock, systemPart));
+
+        if (history > 0)
+            shares.Add(new BlockShare(PromptBlocks.History, history));
+
+        if (replyTokens > 0)
+            shares.Add(new BlockShare(ReplyBlock, replyTokens));
+
+        return shares;
+    }
+
+    /// <summary>All prompt tokens outside <see cref="PromptBlocks.History"/>.</summary>
+    public static int SystemPartTokens(IReadOnlyDictionary<string, int> promptTokens)
+    {
+        ArgumentNullException.ThrowIfNull(promptTokens);
+
+        var total = 0;
+
+        foreach (KeyValuePair<string, int> pair in promptTokens)
+        {
+            if (pair.Value > 0 && !string.Equals(pair.Key, PromptBlocks.History, StringComparison.Ordinal))
+                total += pair.Value;
+        }
+
+        return total;
+    }
+
+    /// <summary>The token count of <see cref="PromptBlocks.History"/> in <paramref name="promptTokens"/>.</summary>
+    public static int HistoryTokens(IReadOnlyDictionary<string, int> promptTokens)
+    {
+        ArgumentNullException.ThrowIfNull(promptTokens);
+
+        return promptTokens.TryGetValue(PromptBlocks.History, out var tokens) && tokens > 0 ? tokens : 0;
     }
 }

@@ -192,7 +192,7 @@ internal sealed class WorldNode : IGraphNode
 }
 
 /// <summary>Takes a slice of the chat's history as the prompt sees it, or raw without records.</summary>
-[GraphNode(Key = NodeKey, Category = ScenarioCatalog.ChatCategory, Title = "Messages", Description = "A slice of the chat's history, carrying its message ids.", Icon = AppIcons.Phrases, Color = ScenarioCatalog.InputColor, AlwaysRuns = true)]
+[GraphNode(Key = NodeKey, Category = ScenarioCatalog.ChatCategory, Title = "Messages", Description = "A slice of the chat's history, carrying its message ids.", Icon = AppIcons.Messages, Color = ScenarioCatalog.InputColor, AlwaysRuns = true)]
 internal sealed class MessagesNode : IGraphNode
 {
     public const string NodeKey = "chat.messages";
@@ -908,6 +908,11 @@ internal sealed class ModelCallNode : IGraphNodeAsync
         if (Prompt is null)
             throw new UINodeFailureException("No prompt is wired into Model call.");
 
+        var anchorId = scope.ResolveStreamingAnchor(context.NodeId);
+
+        if (anchorId is not null && scope.OnStreamChunkAsync is not null)
+            await scope.OnStreamChunkAsync(context.NodeId, anchorId, string.Empty, string.Empty).ConfigureAwait(false);
+
         ActiveProfile profile = await ResolveProfileAsync(scope, cancellationToken).ConfigureAwait(false);
 
         if (profile.Connection.Address is not Uri address)
@@ -984,7 +989,6 @@ internal sealed class ModelCallNode : IGraphNodeAsync
         TokenUsage? streamUsage = null;
         Stopwatch clock = new();
         double? promptSeconds = null;
-        var anchorId = scope.ResolveStreamingAnchor(context.NodeId);
         DateTimeOffset started = DateTimeOffset.UtcNow;
 
         await context.ReportAsync("Generating…", 0.1).ConfigureAwait(false);

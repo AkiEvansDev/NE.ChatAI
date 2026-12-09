@@ -10,7 +10,7 @@ internal static class CharacterView
                 .SetHeight(UILayoutLength.Fill())
                 .AddTab("card", "chatai.character.card",
                     CardEditor.Scroll(
-                        UILayout.Stack(16,
+                        UILayout.Stack(12,
                             CardEditor.CreateHead(),
                             UIForm.Row(
                                 CardEditor.PersonaField("chatai.character.persona.hint"),
@@ -42,7 +42,7 @@ internal static class CharacterView
                 )
                 .AddTab("more", "chatai.character.more",
                     CardEditor.Scroll(
-                        UILayout.Stack(16,
+                        UILayout.Stack(12,
                             PictureFields.Background<ShellController>("chatai.character.background", "chatai.character.background.hint", static x => x.CharacterBackground, nameof(ShellController.SaveCharacterBackgroundAsync), nameof(ShellController.RemoveCharacterBackgroundAsync), static x => x.CardName, static x => x.CardAvatar.Value),
                             CardEditor.Area<ShellController>("chatai.character.authors-note", static x => x.CharacterAuthorsNote, 4, hint: "chatai.character.authors-note.hint"),
                             CardEditor.Area<ShellController>("chatai.character.system-prompt", static x => x.CharacterSystemPrompt, 8, hint: "chatai.character.system-prompt.hint"),
@@ -53,7 +53,7 @@ internal static class CharacterView
         );
 
     private static StackPanelComponent CreateGreetings()
-        => UILayout.Stack(12,
+        => UILayout.Stack(10,
             new ItemsViewComponent()
                 .SetVerticalScroll(UIScrollMode.Disabled)
                 .SetLayoutType(UIItemsLayoutType.Accordion)

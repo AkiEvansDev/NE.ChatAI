@@ -644,6 +644,7 @@ internal sealed partial class ChatController
     private void ApplyCommittedBeforeSendBatch(ScenarioBatchResult batch)
     {
         _chat = batch.Chat;
+        _streamingRecords.Clear();
         Draft = batch.FinalDraft;
         _draftGenerationId = batch.DraftGenerationId;
         _draftContinuations.Clear();
@@ -729,7 +730,8 @@ internal sealed partial class ChatController
 
         await Context.Runtime.InvokeAsync(() =>
         {
-            ClearScenarioStreams(scenario.Id);
+            if (commitImmediately)
+                ClearScenarioStreams(scenario.Id);
 
             if (_chat is null || OpenChatId != chatId)
                 return;

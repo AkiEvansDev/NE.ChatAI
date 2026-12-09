@@ -22,7 +22,7 @@ internal sealed class PinView : UIViewBase, IUIViewDefinition
             UICard.Create(
                 "chatai.pin.title",
                 "chatai.pin.description",
-                UILayout.Stack(16,
+                UILayout.Stack(12,
                     UIMessage.Create(UIColorStyle.Danger, null, UIText.Paragraph().BindDescription<PinController>(static x => x.ErrorMessage))
                         .BindVisibility<PinController>(static x => x.ErrorVisibility),
                     new TextInputComponent(InputId)

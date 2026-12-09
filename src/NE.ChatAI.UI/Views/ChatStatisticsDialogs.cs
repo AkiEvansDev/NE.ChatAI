@@ -14,28 +14,28 @@ internal static class ChatStatisticsDialogs
     private const double TimingChartMinHeight = 220;
 
     public static UIDialog CreateChatStatistics()
-        => UIDialogs.Create(ChatController.StatisticsDialogKey, "chatai.stats.title", UILayout.Stack(16,
+        => UIDialogs.Create(ChatController.StatisticsDialogKey, "chatai.stats.title", UILayout.Stack(12,
                 UIPage.Empty(AppIcons.Outline(AppIcons.Statistics), "chatai.stats.empty", "chatai.stats.empty.description")
                     .SetMinHeight(UILayoutLength.Absolute(DialogBodyMinHeight))
                     .BindVisibility<ChatController>(static x => x.StatisticsEmptyVisibility),
-                UILayout.Stack(16,
+                UILayout.Stack(12,
                         UIDetails.List().BindItems<ChatController>(static x => x.StatisticsSummary),
                         new TabsComponent("chatai-statistics-tabs")
-                            .AddTab("tokens", "chatai.stats.tab.tokens", CreateTokensTab())
-                            .AddTab("timing", "chatai.stats.tab.timing", CreateTimingTab())
+                            .AddTab(ChatController.TokensTab, "chatai.stats.tab.tokens", CreateTokensTab())
+                            .AddTab(ChatController.TimingTab, "chatai.stats.tab.timing", CreateTimingTab())
                     )
                     .SetMinHeight(UILayoutLength.Absolute(DialogBodyMinHeight))
                     .BindVisibility<ChatController>(static x => x.StatisticsContentVisibility)
             ),
             width: UIColumnWidth.Wide,
-            trailing: [CreateScopeSwitch()]
+            trailing: [CreateDetailSwitch(), CreateScopeSwitch()]
         ) with
         {
             Height = UIResponsive<UILayoutLength>.Create(UILayoutLength.Fill())
         };
 
     private static StackPanelComponent CreateTokensTab()
-        => UILayout.Stack(20,
+        => UILayout.Stack(16,
             CreateContextShareBar(static x => x.LatestContextShares, static x => x.LatestContextTitle, static x => x.LatestContextTotal),
             UIPage.Labelled("chatai.stats.turns.title", CreateTokensPerTurnChart(), wrap: true)
         );
@@ -63,6 +63,8 @@ internal static class ChatStatisticsDialogs
             .SetHideEmptySeries()
             .SetZoomable(true)
             .SetMinHeight(UILayoutLength.Absolute(StackedChartMinHeight))
+            .AddSeries<TurnChartItem>(ChatStatistics.SystemPartBlock, ChatController.BlockPhraseKey(ChatStatistics.SystemPartBlock), static x => x.SystemPart)
+            .AddSeries<TurnChartItem>(ChatStatistics.ChatBlock, ChatController.BlockPhraseKey(ChatStatistics.ChatBlock), static x => x.Chat)
             .AddSeries<TurnChartItem>(PromptBlocks.System, ChatController.BlockPhraseKey(PromptBlocks.System), static x => x.System)
             .AddSeries<TurnChartItem>(PromptBlocks.Description, ChatController.BlockPhraseKey(PromptBlocks.Description), static x => x.Description)
             .AddSeries<TurnChartItem>(PromptBlocks.Personality, ChatController.BlockPhraseKey(PromptBlocks.Personality), static x => x.Personality)
@@ -80,7 +82,7 @@ internal static class ChatStatisticsDialogs
             .AddSeries<TurnChartItem>(ChatStatistics.ReplyBlock, ChatController.BlockPhraseKey(ChatStatistics.ReplyBlock), static x => x.Reply);
 
     private static StackPanelComponent CreateTimingTab()
-        => UILayout.Stack(20,
+        => UILayout.Stack(16,
             UIPage.Labelled("chatai.stats.speed.title", CreateSpeedChart(), wrap: true),
             UIPage.Labelled("chatai.stats.time.title", CreateTimeChart(), wrap: true)
         );
@@ -108,6 +110,16 @@ internal static class ChatStatisticsDialogs
             .AddSeries<TurnChartItem>("promptTime", "chatai.stats.series.prompt-time", static x => x.PromptSeconds, color: UIThemeColor.Accent)
             .AddSeries<TurnChartItem>("generationTime", "chatai.stats.series.generation-time", static x => x.GenerationSeconds, color: UIThemeColor.Primary);
 
+    private static ButtonGroupComponent CreateDetailSwitch()
+        => new ButtonGroupComponent()
+            .SetSize(UISize.Small)
+            .SetItems([
+                new ButtonItem { Id = ChatController.CompactDetail, Title = "chatai.stats.detail.compact" },
+                new ButtonItem { Id = ChatController.DetailedDetail, Title = "chatai.stats.detail.detailed" }
+            ])
+            .BindSelectedKey<ChatController>(static x => x.StatisticsDetail, mode: UIBindingMode.OneWay)
+            .OnItemClick(nameof(ChatController.SwitchStatisticsDetailAsync), UIAction.ArgCurrentItemKey("detail"));
+
     private static ButtonGroupComponent CreateScopeSwitch()
         => new ButtonGroupComponent()
             .SetSize(UISize.Small)
@@ -119,7 +131,7 @@ internal static class ChatStatisticsDialogs
             .OnItemClick(nameof(ChatController.SwitchStatisticsScopeAsync), UIAction.ArgCurrentItemKey("scope"));
 
     public static UIDialog CreateMessageInfo()
-        => UIDialogs.Create(ChatController.MessageInfoDialogKey, "chatai.stats.info.title", UILayout.Stack(16,
+        => UIDialogs.Create(ChatController.MessageInfoDialogKey, "chatai.stats.info.title", UILayout.Stack(12,
                 CreateContextShareBar(static x => x.MessageInfoShares, static x => x.MessageInfoContextTitle, static x => x.MessageInfoContextTotal),
                 UILayout.Stack(8,
                     UIDetails.List().BindItems<ChatController>(static x => x.MessageInfoDetails),
@@ -127,7 +139,8 @@ internal static class ChatStatisticsDialogs
                         .BindVisibility<ChatController>(static x => x.MessageInfoSamplersVisibility)
                 )
             ),
-            width: UIColumnWidth.Reading
+            width: UIColumnWidth.Reading,
+            trailing: [CreateDetailSwitch()]
         ) with
         {
             Height = UIResponsive<UILayoutLength>.Create(UILayoutLength.Fill())

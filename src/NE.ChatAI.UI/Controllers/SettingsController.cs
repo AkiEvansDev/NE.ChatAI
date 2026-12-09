@@ -27,7 +27,6 @@ internal sealed partial class SettingsController : ShellController
     public const string PromptsTab = "prompts";
     public const string SamplersTab = "samplers";
     public const string NotesTab = "notes";
-    public const string PhrasesTab = "phrases";
     public const string GalleryTab = "gallery";
     public const string SecretsTab = "secrets";
     public const string ImportTab = "import";
@@ -72,7 +71,6 @@ internal sealed partial class SettingsController : ShellController
         PromptsTab,
         SamplersTab,
         NotesTab,
-        PhrasesTab,
         GalleryTab,
         SecretsTab,
         ImportTab
@@ -311,7 +309,6 @@ internal sealed partial class SettingsController : ShellController
         AuthorsNote = settings.AuthorsNote?.TrimEnd('\r', '\n') ?? string.Empty;
         NoteDepth = settings.AuthorsNotePlacement.Depth;
         NoteRole = settings.AuthorsNotePlacement.Role.ToString();
-        ShowPhrases(settings);
         ShowGlobalGallery(settings.ImageTags);
         await LoadSecretsAsync(cancellationToken).ConfigureAwait(false);
         Background.Show(Pictures.AppBackground());
