@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
@@ -68,9 +70,6 @@ internal sealed partial class ChatMessageItem : RecursiveObservable, IBindableIt
 
     [RecursiveMember]
     public partial UIVisibility ToolsVisibility { get; set; } = UIVisibility.Visible;
-
-    [RecursiveMember]
-    public partial bool ToolsEnabled { get; set; } = true;
 
     [RecursiveMember(false)]
     public RecursiveCollection<MenuItem> Actions { get; } = [];
@@ -165,6 +164,7 @@ internal sealed partial class ChatController : ShellController
     public const string StageSplitId = "chatai-stage-split";
     public const string StageSplitterId = "chatai-stage-splitter";
     public const int WindowSize = 30;
+    public const int MaxWindowSize = WindowSize * 2;
 
     public static readonly UIResponsive<UIGridPlacement> FullChatPlacement = UIResponsive<UIGridPlacement>.Create(new UIGridPlacement(1, 1, 24, 3), xl: new UIGridPlacement(1, 1, 24, 1));
     public static readonly UIResponsive<UIGridPlacement> SplitChatPlacement = UIResponsive<UIGridPlacement>.Create(new UIGridPlacement(1, 3, 24, 1), xl: new UIGridPlacement(12, 1, 13, 1));
@@ -180,6 +180,8 @@ internal sealed partial class ChatController : ShellController
     private Chat? _chat;
     private (long ClearEpoch, long ItemEpoch) _chatEpoch;
     private Character? _character;
+    private string? _profileId;
+    private IReadOnlyDictionary<string, string> _blueprintMacros = FrozenDictionary<string, string>.Empty;
     private IReadOnlyDictionary<string, string>? _globalImageTags;
     private Persona? _persona;
     private string? _personaId;
@@ -201,6 +203,7 @@ internal sealed partial class ChatController : ShellController
         Entry(ScenariosAction, AppIcons.Scenarios, "chatai.chat.extras.scenarios"),
         new MenuItem { Id = StageAction, Title = "chatai.chat.extras.stage", Icon = AppIcons.Outline(AppIcons.Stage), Kind = UIMenuItemKind.Check, Enabled = false },
         new MenuItem { Id = PersonaAction, Title = "chatai.chat.extras.persona", Icon = AppIcons.Outline(AppIcons.Persona), Kind = UIMenuItemKind.Select },
+        new MenuItem { Id = ProfileAction, Title = "chatai.chat.extras.profile", Icon = AppIcons.Outline(AppIcons.Profile) },
         Entry(NoteAction, AppIcons.AuthorNotes, "chatai.chat.extras.author-notes"),
         new MenuItem { Id = "chat-context-separator", Kind = UIMenuItemKind.Separator },
         Entry(StatisticsAction, AppIcons.Statistics, "chatai.chat.extras.statistics"),
@@ -229,6 +232,12 @@ internal sealed partial class ChatController : ShellController
     public partial UIVisibility StopVisibility { get; set; } = UIVisibility.Collapsed;
 
     [RecursiveMember]
+    public partial bool MessageToolsEnabled { get; set; } = true;
+
+    [RecursiveMember]
+    public partial UIVisibility RecordActionsVisibility { get; set; } = UIVisibility.Visible;
+
+    [RecursiveMember]
     public partial UIVisibility FeedVisibility { get; set; } = UIVisibility.Visible;
 
     [RecursiveMember]
@@ -250,14 +259,12 @@ internal sealed partial class ChatController : ShellController
     public partial UIResponsive<UIGridPlacement> ChatPlacement { get; set; } = FullChatPlacement;
 
     [RecursiveMember]
-    public partial UIThemeColor? MessageBackground { get; set; }
-
-    [RecursiveMember]
     public partial decimal? ChatSeed { get; set; }
 
     protected override bool IsGenerating => _generating;
 
-    private string CharacterName => _character?.Name ?? AppName;
+    [RecursiveMember(false)]
+    private string CharacterName { get; set; } = AppName;
 
     private string UserName => string.IsNullOrWhiteSpace(_persona?.Name) ? DefaultUserName : _persona.Name;
 
@@ -324,12 +331,13 @@ internal sealed partial class ChatController : ShellController
             return;
         }
 
+        var ownerScopeId = _chat.Character ?? ActiveBlueprintId;
         var scenarioBg = ChatVisuals.ResolveActive(_chat.Messages, _chat.Visuals, ChatVisualTarget.Background);
-        Background = (scenarioBg is null ? null : Pictures.VisualAddressOf(scenarioBg, _chat.Character, _character?.ImageTags, _globalImageTags))
-            ?? Pictures.BackgroundOf(_chat.Character, OpenChatId);
+        Background = (scenarioBg is null ? null : Pictures.VisualAddressOf(scenarioBg, ownerScopeId, _character?.ImageTags, _globalImageTags))
+            ?? Pictures.BackgroundOf(_chat.Character, OpenChatId, ActiveBlueprintId);
 
         var scenarioStage = ChatVisuals.ResolveActive(_chat.Messages, _chat.Visuals, ChatVisualTarget.Stage);
-        var stageAddress = scenarioStage is null ? null : Pictures.VisualAddressOf(scenarioStage, _chat.Character, _character?.ImageTags, _globalImageTags);
+        var stageAddress = scenarioStage is null ? null : Pictures.VisualAddressOf(scenarioStage, ownerScopeId, _character?.ImageTags, _globalImageTags);
         _hasActiveStage = stageAddress is not null;
 
         if (!_hasActiveStage)
@@ -382,8 +390,11 @@ internal sealed partial class ChatController : ShellController
         FeedVisibility = UIVisibility.Collapsed;
         ChatLoadingVisibility = UIVisibility.Visible;
 
-        if (CharacterOfChat(chatId) is string characterId)
-            FollowChatImmediate(characterId);
+        var targetCharacterId = CharacterOfChat(chatId);
+        var targetProfileId = ProfileOfChat(chatId);
+
+        if (targetCharacterId is not null || targetProfileId is not null)
+            FollowChatImmediate(targetCharacterId, targetProfileId);
         else
             ShowCards();
 
@@ -467,7 +478,9 @@ internal sealed partial class ChatController : ShellController
             }
 
             AppSettings settings = await Data.ReadSettingsAsync(token).ConfigureAwait(false);
-            Character? character = chat.Character is string characterId && Slug.IsValidId(characterId) ? await Data.Characters.ReadAsync(characterId, token).ConfigureAwait(false) : null;
+            Character? rawCharacter = chat.Character is string characterId && Slug.IsValidId(characterId) ? await Data.Characters.ReadAsync(characterId, token).ConfigureAwait(false) : null;
+            ResolvedChatBlueprint resolvedBlueprint = await BlueprintEngine.ResolveChatAsync(Data, chat, rawCharacter, AppName, token).ConfigureAwait(false);
+            Character? character = resolvedBlueprint.Character;
             var personaId = ChatLibrary.ResolvePersonaId(Data, chat, character, DefaultPersonaId);
             Persona? persona = personaId is null ? null : await Data.Personas.ReadAsync(personaId, token).ConfigureAwait(false);
             List<StoredDocument<Scenario>> orderedScenarios = ScenarioExecutor.Order((await Data.Scenarios.ListAsync(token).ConfigureAwait(false)).Items);
@@ -488,13 +501,17 @@ internal sealed partial class ChatController : ShellController
                 _stageHiddenByUser = false;
                 ChatSeed = chat.Seed;
                 _globalImageTags = settings.ImageTags;
-                ApplyChatSurface(settings.MessageBackground);
                 _character = character;
+                CharacterName = resolvedBlueprint.CharacterName;
+                _profileId = resolvedBlueprint.ProfileId;
+                _blueprintMacros = resolvedBlueprint.Macros;
                 _personaId = personaId;
                 _persona = persona;
                 OpenChatId = chatId;
                 OpenCharacterId = chat.Character;
                 ActivePersonaId = _personaId;
+                ActiveProfileId = _profileId;
+                ActiveBlueprintId = resolvedBlueprint.BlueprintId;
                 ActiveWorldId = ResolveActiveWorldId();
                 ChatBackground.Show(Pictures.ChatBackgroundOf(chatId));
                 RefreshVisuals();
@@ -502,9 +519,9 @@ internal sealed partial class ChatController : ShellController
                 needsChatReload = !HasChatSummary(chatId);
 
                 if (!needsChatReload)
-                    FollowChatImmediate(chat.Character);
+                    FollowChatImmediate(chat.Character, _profileId);
 
-                Messages.Attach(() => _chat?.Messages ?? [], ItemOf);
+                Messages.Attach(() => _chat?.Messages ?? [], ItemOf, PrepareWindowIndexMap);
                 ShowLastActions();
                 RefreshLoadedStatistics();
                 ApplyChatLists(orderedScenarios);
@@ -598,7 +615,9 @@ internal sealed partial class ChatController : ShellController
             : null;
         (long ClearEpoch, long ItemEpoch) persistedEpoch = persisted is not null && snapshotChatId is not null ? Data.Chats.EpochOf(snapshotChatId) : default;
         Chat? effectiveChat = persisted ?? snapshotChat;
-        Character? character = effectiveChat?.Character is string characterId && Slug.IsValidId(characterId) ? await Data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false) : null;
+        Character? rawCharacter = effectiveChat?.Character is string characterId && Slug.IsValidId(characterId) ? await Data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false) : null;
+        ResolvedChatBlueprint resolvedBlueprint = await BlueprintEngine.ResolveChatAsync(Data, effectiveChat, rawCharacter, AppName, cancellationToken).ConfigureAwait(false);
+        Character? character = resolvedBlueprint.Character;
         var personaId = effectiveChat is null ? null : ChatLibrary.ResolvePersonaId(Data, effectiveChat, character, DefaultPersonaId);
         Persona? persona = personaId is null ? null : await Data.Personas.ReadAsync(personaId, cancellationToken).ConfigureAwait(false);
         var needsWindow = false;
@@ -606,14 +625,16 @@ internal sealed partial class ChatController : ShellController
         await Context.Runtime.InvokeAsync(() =>
         {
             _globalImageTags = settings.ImageTags;
-            ApplyChatSurface(settings.MessageBackground);
             BackgroundDim = Math.Clamp(settings.BackgroundDim, 0, 1);
+            BackgroundBlur = Math.Clamp(settings.BackgroundBlur, 0, AppSettings.MaxBackgroundBlur);
 
             if (_chat is null)
             {
                 OpenCharacterId = null;
                 ActivePersonaId = null;
                 ActiveWorldId = null;
+                ActiveProfileId = null;
+                ActiveBlueprintId = null;
                 RefreshVisuals();
                 ShowCards();
                 return;
@@ -636,10 +657,16 @@ internal sealed partial class ChatController : ShellController
 
             OpenCharacterId = _chat.Character;
             _character = character;
+            CharacterName = resolvedBlueprint.CharacterName;
+            _profileId = resolvedBlueprint.ProfileId;
+            _blueprintMacros = resolvedBlueprint.Macros;
             _personaId = ChatLibrary.ResolvePersonaId(Data, _chat, _character, DefaultPersonaId);
             _persona = _personaId == personaId ? persona : _persona;
             ActivePersonaId = _personaId;
+            ActiveProfileId = _profileId;
+            ActiveBlueprintId = resolvedBlueprint.BlueprintId;
             ActiveWorldId = ResolveActiveWorldId();
+            RefreshProfileExtra();
             RefreshVisuals();
             ShowCards();
 
@@ -660,8 +687,10 @@ internal sealed partial class ChatController : ShellController
 
     private void RefreshMessageAuthors()
     {
-        if (_chat is null)
+        if (_chat is null || Messages.Items.Count == 0)
             return;
+
+        Dictionary<string, int> indexById = ChatEditing.IndexMap(_chat.Messages);
 
         foreach (ChatMessageItem item in Messages.Items)
         {
@@ -669,9 +698,9 @@ internal sealed partial class ChatController : ShellController
             item.Avatar = AvatarOf(item.Role);
             item.ActorAvatarVisibility = item.Role == MessageRole.System ? UIVisibility.Collapsed : UIVisibility.Visible;
             item.SceneAvatarVisibility = item.Role == MessageRole.System ? UIVisibility.Visible : UIVisibility.Collapsed;
-            item.CanOpenAuthor = !_generating && HasAuthorCard(item.Role);
+            item.CanOpenAuthor = !ReferenceEquals(item, Messages.Live) && HasAuthorCard(item.Role);
 
-            if (!ReferenceEquals(item, Messages.Live) && item.EditorVisibility != UIVisibility.Visible && _chat.Messages.FirstOrDefault(message => message.Id == item.Id) is ChatMessage { Greeting: true } current)
+            if (!ReferenceEquals(item, Messages.Live) && item.EditorVisibility != UIVisibility.Visible && indexById.TryGetValue(item.Id, out var index) && _chat.Messages[index] is { Greeting: true } current)
                 item.Text = ExpandMessageNames(current.Current.Text);
         }
     }
@@ -681,11 +710,15 @@ internal sealed partial class ChatController : ShellController
         if (!text.Contains("{{", StringComparison.Ordinal))
             return text;
 
-        return Macros.Render(text, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["char"] = CharacterName,
-            ["user"] = UserName
-        });
+        Dictionary<string, string> macros = [with(StringComparer.OrdinalIgnoreCase)];
+
+        foreach (KeyValuePair<string, string> pair in _blueprintMacros)
+            macros[pair.Key] = pair.Value;
+
+        macros["char"] = CharacterName;
+        macros["user"] = UserName;
+
+        return Macros.Render(text, macros);
     }
 
     private string AuthorOf(MessageRole role)
@@ -699,16 +732,13 @@ internal sealed partial class ChatController : ShellController
     private string? AvatarOf(MessageRole role)
         => role switch
         {
-            MessageRole.Character => Pictures.CharacterAvatarOf(_chat?.Character),
+            MessageRole.Character => ActiveCharacterAvatar(),
             MessageRole.User => Pictures.PersonaAvatarOf(_personaId),
             _ => null
         };
 
-    protected override void ApplyChatSurface(bool enabled)
-    {
-        base.ApplyChatSurface(enabled);
-        MessageBackground = ChatSurface;
-    }
+    private string? ActiveCharacterAvatar()
+        => Pictures.ProfileAvatarOf(_profileId) ?? Pictures.CharacterAvatarOf(_chat?.Character);
 
     private string? ResolveActiveWorldId()
     {
@@ -724,14 +754,14 @@ internal sealed partial class ChatController : ShellController
     private bool HasAuthorCard(MessageRole role)
         => role switch
         {
-            MessageRole.Character => _character is not null,
+            MessageRole.Character => _character is not null || _profileId is not null,
             MessageRole.User => _persona is not null,
             _ => false
         };
 
     protected override async Task<UICommandResult> OnPanelCardDeletedAsync(string list, string cardId, CancellationToken cancellationToken)
     {
-        if (list == CharactersList && _chat?.Character == cardId && !_generating)
+        if (((list == CharactersList && _chat?.Character == cardId) || (list == ProfilesList && _profileId == cardId)) && !_generating)
             await ClearOpenChatAsync(cancellationToken).ConfigureAwait(false);
 
         await ShowChatListsAsync(cancellationToken).ConfigureAwait(false);
@@ -780,11 +810,16 @@ internal sealed partial class ChatController : ShellController
         _chat = null;
         _chatEpoch = default;
         _character = null;
+        CharacterName = AppName;
+        _profileId = null;
+        _blueprintMacros = FrozenDictionary<string, string>.Empty;
         _persona = null;
         _personaId = null;
         OpenCharacterId = null;
         ActivePersonaId = null;
         ActiveWorldId = null;
+        ActiveProfileId = null;
+        ActiveBlueprintId = null;
         _editingId = null;
         _editingNew = false;
         _liveKind = null;
@@ -830,20 +865,26 @@ internal sealed partial class ChatController : ShellController
         ChatSeed = chat.Seed;
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
         _globalImageTags = settings.ImageTags;
-        ApplyChatSurface(settings.MessageBackground);
 
-        _character = chat.Character is string characterId && Slug.IsValidId(characterId) ? await Data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false) : null;
+        Character? rawCharacter = chat.Character is string characterId && Slug.IsValidId(characterId) ? await Data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false) : null;
+        ResolvedChatBlueprint resolvedBlueprint = await BlueprintEngine.ResolveChatAsync(Data, chat, rawCharacter, AppName, cancellationToken).ConfigureAwait(false);
+        _character = resolvedBlueprint.Character;
+        CharacterName = resolvedBlueprint.CharacterName;
+        _profileId = resolvedBlueprint.ProfileId;
+        _blueprintMacros = resolvedBlueprint.Macros;
         _personaId = ChatLibrary.ResolvePersonaId(Data, chat, _character, DefaultPersonaId);
         OpenChatId = chatId;
+        ActivePersonaId = _personaId;
+        ActiveProfileId = _profileId;
+        ActiveBlueprintId = resolvedBlueprint.BlueprintId;
         ChatBackground.Show(Pictures.ChatBackgroundOf(chatId));
         RefreshVisuals();
         _persona = _personaId is null ? null : await Data.Personas.ReadAsync(_personaId, cancellationToken).ConfigureAwait(false);
-        ActivePersonaId = _personaId;
         ActiveWorldId = ResolveActiveWorldId();
-        await FollowChatAsync(chatId, chat.Character, cancellationToken).ConfigureAwait(false);
+        await FollowChatAsync(chatId, chat.Character, _profileId, cancellationToken).ConfigureAwait(false);
         EmptyFeed = new UIPhrase("chatai.chat.empty");
 
-        Messages.Attach(() => _chat?.Messages ?? [], ItemOf);
+        Messages.Attach(() => _chat?.Messages ?? [], ItemOf, PrepareWindowIndexMap);
         await Messages.LoadWindowAsync(new UIItemWindowRequest(UIItemAnchor.End, WindowSize), cancellationToken).ConfigureAwait(false);
         ShowLastActions();
         RefreshLoadedStatistics();
@@ -855,11 +896,17 @@ internal sealed partial class ChatController : ShellController
         return true;
     }
 
+    private Dictionary<string, int>? PrepareWindowIndexMap()
+        => _chat is { Records.Count: > 0 } chat ? ChatEditing.IndexMap(chat.Messages) : null;
+
     private ChatMessageItem ItemOf(ChatMessage message)
+        => ItemOf(message, precomputedIndexMap: null);
+
+    private ChatMessageItem ItemOf(ChatMessage message, Dictionary<string, int>? precomputedIndexMap)
     {
         ChatMessageItem item = RowOf(message.Id, message.Role, IsGreeting(message.Id));
 
-        Show(item, message);
+        Show(item, message, precomputedIndexMap);
 
         return item;
     }
@@ -874,8 +921,7 @@ internal sealed partial class ChatController : ShellController
             Avatar = AvatarOf(role),
             ActorAvatarVisibility = role == MessageRole.System ? UIVisibility.Collapsed : UIVisibility.Visible,
             SceneAvatarVisibility = role == MessageRole.System ? UIVisibility.Visible : UIVisibility.Collapsed,
-            CanOpenAuthor = !_generating && HasAuthorCard(role),
-            ToolsEnabled = !_generating
+            CanOpenAuthor = HasAuthorCard(role)
         };
 
         PopulateActions(item.Actions, role, greeting);
@@ -917,7 +963,7 @@ internal sealed partial class ChatController : ShellController
     private bool IsGreeting(string messageId)
         => _chat is { Messages.Count: > 0 } chat && chat.Messages[0].Id == messageId && ChatEditing.IsRootGreeting(chat.Messages[0]);
 
-    private void Show(ChatMessageItem item, ChatMessage message)
+    private void Show(ChatMessageItem item, ChatMessage message, Dictionary<string, int>? precomputedIndexMap = null)
     {
         if (item.Role != message.Role)
         {
@@ -935,8 +981,7 @@ internal sealed partial class ChatController : ShellController
         TokenCounts counts = generation is { ReplyTokens: > 0 } ? generation.Counts : TokenCounts.Approximate;
 
         item.Text = expandedText;
-        item.CanOpenAuthor = !_generating && HasAuthorCard(message.Role);
-        item.ToolsEnabled = !_generating;
+        item.CanOpenAuthor = HasAuthorCard(message.Role);
 
         if (!_generating && _editingId == message.Id)
         {
@@ -957,7 +1002,7 @@ internal sealed partial class ChatController : ShellController
         item.TokenCountVisibility = tokens > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
         ApplySwipeState(item, message);
 
-        var hasFollowing = !_generating && _chat is { Messages.Count: > 1 } chat && chat.Messages[^1].Id != message.Id;
+        var hasFollowing = _chat is { Messages.Count: > 1 } chat && chat.Messages[^1].Id != message.Id;
         SyncFollowingActions(item, hasFollowing);
 
         var hasInfo = generation is not null;
@@ -967,15 +1012,15 @@ internal sealed partial class ChatController : ShellController
         else if (hasInfo)
             InsertBeforeSeparator(item.Actions, "message-delete-separator", Entry(InfoAction, AppIcons.Info, "chatai.chat.info"));
 
-        SyncRecords(item);
+        SyncRecords(item, precomputedIndexMap);
     }
 
-    private void ApplySwipeState(ChatMessageItem item, ChatMessage message)
+    private static void ApplySwipeState(ChatMessageItem item, ChatMessage message)
     {
         var chosen = Math.Clamp(message.Chosen, 0, Math.Max(0, message.Variants.Count - 1));
         var label = string.Create(CultureInfo.InvariantCulture, $"{chosen + 1}/{message.Variants.Count}");
 
-        item.ShowVariants(label, message.Variants.Count > 1, !_generating && chosen > 0, !_generating && chosen < message.Variants.Count - 1);
+        item.ShowVariants(label, message.Variants.Count > 1, chosen > 0, chosen < message.Variants.Count - 1);
     }
 
     private static void SyncFollowingActions(ChatMessageItem item, bool hasFollowing)
@@ -1016,6 +1061,7 @@ internal sealed partial class ChatController : ShellController
                 VariantAction => reply,
                 ImpersonateAction => canRunScenario,
                 PersonaAction => !_generating && _chat is not null && entry.Items.Count > 1,
+                ProfileAction => !_generating && HasActiveChatProfile(),
                 NoteAction => !_generating && _chat is not null,
                 StatisticsAction or PromptAction => _chat is not null,
                 StageAction => _hasActiveStage,
@@ -1109,7 +1155,6 @@ internal sealed partial class ChatController : ShellController
         if (job is null)
             return UICommandResult.Ok();
 
-        await WriteChatAsync(job.ChatId, job.Chat, cancellationToken).ConfigureAwait(false);
         Context.Runtime.Start(lifetime => GenerateAsync(job, lifetime));
 
         return UICommandResult.Ok();
@@ -1131,22 +1176,30 @@ internal sealed partial class ChatController : ShellController
 
     private BeforeSendJob BeginBeforeSend(ActiveProfile profile, string chatId, IReadOnlyList<StoredDocument<Scenario>> scenarios)
     {
+        var initialDraft = Draft;
+        var initialDraftGen = _draftGenerationId;
+        IReadOnlyList<string> initialContinuations = _draftContinuations.Count > 0 ? [.. _draftContinuations] : [];
+
+        Draft = string.Empty;
+        _draftGenerationId = null;
+        _draftContinuations.Clear();
         EnterGeneratingState(_chat!);
 
-        return new BeforeSendJob(profile, chatId, scenarios);
+        return new BeforeSendJob(profile, chatId, scenarios, initialDraft, initialDraftGen, initialContinuations);
     }
 
     private void EnterGeneratingState(Chat baselineChat)
     {
         _generating = true;
+        MessageToolsEnabled = false;
+        RecordActionsVisibility = UIVisibility.Collapsed;
 
         if (OpenChatId is string chatId)
-            Activity.SetActive(this, chatId, OpenCharacterId, _personaId);
+            Activity.SetActive(this, chatId, OpenCharacterId, _personaId, _profileId);
 
         CaptureHiddenBackupRecords(baselineChat);
         CloseOpenEditors();
-        RefreshRealizedMessages();
-        RefreshRealizedRecords();
+        SyncLiveMessage();
         ShowSendButton(stops: true);
         ShowLastActions();
     }
@@ -1155,46 +1208,65 @@ internal sealed partial class ChatController : ShellController
     {
         if (_editingId is string messageId)
         {
-            Messages.Held(messageId)?.ShowEditor(null);
+            var wasEditingNew = _editingNew;
+            ChatMessageItem? edited = Messages.Held(messageId);
+            edited?.ShowEditor(null);
             _editingId = null;
             _editingNew = false;
+
+            if (wasEditingNew && edited is not null)
+                SyncRecords(edited);
         }
 
         CloseOpenRecordEditor();
         _askedId = null;
     }
 
+    private void SyncLiveMessage()
+    {
+        if (Messages.Live is not ChatMessageItem item)
+            return;
+
+        item.CanOpenAuthor = false;
+        item.ToolsVisibility = UIVisibility.Visible;
+        SyncFollowingActions(item, hasFollowing: false);
+
+        if (_chat is not null && IndexOf(item.Id) is >= 0 and var at)
+        {
+            ChatMessage liveMessage = _chat.Messages[at];
+            var total = _liveKind == ReplyKind.Variant ? liveMessage.Variants.Count + 1 : liveMessage.Variants.Count;
+            var currentIndex = _liveKind == ReplyKind.Variant ? total : Math.Clamp(liveMessage.Chosen, 0, Math.Max(0, liveMessage.Variants.Count - 1)) + 1;
+            item.ShowVariants(string.Create(CultureInfo.InvariantCulture, $"{currentIndex}/{total}"), total > 1, hasPrevious: false, hasNext: false);
+        }
+        else
+        {
+            item.ShowVariants(string.Empty, hasVariants: false, hasPrevious: false, hasNext: false);
+        }
+
+        if (_liveKind is ReplyKind.Variant or ReplyKind.Remake && (_chat?.Records.Count > 0 || item.Records.Count > 0))
+            SyncRecords(item);
+    }
+
     private void RefreshRealizedMessages()
     {
+        if (Messages.Items.Count == 0)
+            return;
+
+        Dictionary<string, int>? indexById = _chat is null ? null : ChatEditing.IndexMap(_chat.Messages);
+
         foreach (ChatMessageItem item in Messages.Items)
         {
             if (ReferenceEquals(item, Messages.Live))
             {
-                item.CanOpenAuthor = false;
-                item.ToolsVisibility = UIVisibility.Visible;
-                item.ToolsEnabled = false;
-                SyncFollowingActions(item, hasFollowing: false);
-
-                if (_chat?.Messages.FirstOrDefault(message => message.Id == item.Id) is ChatMessage liveMessage)
-                {
-                    var total = _liveKind == ReplyKind.Variant ? liveMessage.Variants.Count + 1 : liveMessage.Variants.Count;
-                    var currentIndex = _liveKind == ReplyKind.Variant ? total : Math.Clamp(liveMessage.Chosen, 0, Math.Max(0, liveMessage.Variants.Count - 1)) + 1;
-                    item.ShowVariants(string.Create(CultureInfo.InvariantCulture, $"{currentIndex}/{total}"), total > 1, hasPrevious: false, hasNext: false);
-                }
-                else
-                {
-                    item.ShowVariants(string.Empty, hasVariants: false, hasPrevious: false, hasNext: false);
-                }
-
+                SyncLiveMessage();
                 continue;
             }
 
-            item.CanOpenAuthor = !_generating && HasAuthorCard(item.Role);
-            item.ToolsVisibility = !_generating && _editingId == item.Id ? UIVisibility.Collapsed : UIVisibility.Visible;
-            item.ToolsEnabled = !_generating;
+            item.CanOpenAuthor = HasAuthorCard(item.Role);
+            item.ToolsVisibility = _editingId == item.Id ? UIVisibility.Collapsed : UIVisibility.Visible;
 
-            var index = _chat is null ? -1 : ChatEditing.IndexOf(_chat.Messages, item.Id);
-            SyncFollowingActions(item, !_generating && index >= 0 && index < _chat!.Messages.Count - 1);
+            var index = indexById is not null && indexById.TryGetValue(item.Id, out var found) ? found : -1;
+            SyncFollowingActions(item, index >= 0 && index < _chat!.Messages.Count - 1);
 
             if (index >= 0)
                 ApplySwipeState(item, _chat!.Messages[index]);
@@ -1213,6 +1285,7 @@ internal sealed partial class ChatController : ShellController
     private ReplyJob AppendDraftMessagesAndBeginReply(ActiveProfile profile, string chatId, IReadOnlyList<ChatDraftSegment> segments, int? beforeSendGenerationStart = null)
     {
         Chat preTurnChat = _chat!;
+        var previousTailId = preTurnChat.Messages.Count > 0 ? preTurnChat.Messages[^1].Id : null;
         ChatMessageItem reply = RowOf(ChatLibrary.NewMessageId(), MessageRole.Character, greeting: false);
         var scrolledUp = Messages.HasMoreAfter;
 
@@ -1265,14 +1338,19 @@ internal sealed partial class ChatController : ShellController
             _draftGenerationId = null;
             _draftContinuations.Clear();
 
+            if (previousTailId is not null && Messages.Held(previousTailId) is ChatMessageItem previousTail)
+                SyncFollowingActions(previousTail, hasFollowing: true);
+
+            Dictionary<string, int>? indexById = PrepareWindowIndexMap();
+
             for (var i = 0; i < added.Count; i++)
-                Messages.Add(ItemOf(added[i]));
+                Messages.Add(ItemOf(added[i], indexById));
 
             ShowLastWords(chatId, added[^1].Current.Text, bumpToTop: true, lastIsGreeting: false);
         }
 
         Messages.Add(reply);
-        ReplyJob job = BeginReply(profile, chatId, preTurnChat, ReplyKind.Message, reply, _chat!.Messages, null);
+        ReplyJob job = BeginReply(profile, chatId, preTurnChat, ReplyKind.Message, reply, _chat!.Messages, null, persistInitialChat: !ReferenceEquals(_chat, preTurnChat));
 
         if (scrolledUp)
             Messages.Reread();
@@ -1290,30 +1368,34 @@ internal sealed partial class ChatController : ShellController
         return chat with { Generations = generations };
     }
 
-    private ReplyJob BeginReply(ActiveProfile profile, string chatId, Chat preTurnChat, ReplyKind kind, ChatMessageItem item, IReadOnlyList<ChatMessage> history, string? continued)
+    private ReplyJob BeginReply(ActiveProfile profile, string chatId, Chat preTurnChat, ReplyKind kind, ChatMessageItem item, IReadOnlyList<ChatMessage> history, string? continued, bool persistInitialChat)
     {
         _liveKind = kind;
         Messages.Live = item;
         item.ShowLoading(kind != ReplyKind.Continuation);
         EnterGeneratingState(preTurnChat);
 
-        return new ReplyJob(profile, chatId, _chat!, preTurnChat, kind, item, history, continued);
+        return new ReplyJob(profile, chatId, _chat!, preTurnChat, kind, item, history, continued, persistInitialChat);
     }
 
     private async Task SendAfterScenariosAsync(BeforeSendJob beforeJob, CancellationToken lifetime)
     {
         using IDisposable originScope = TrackWriteOrigin();
         ReplyJob? replyJob = null;
+        Chat? startChat = null;
+        Chat? uncommittedBatchChat = null;
 
         try
         {
             using CancellationTokenSource generation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
-            Chat? startChat = null;
 
             await Context.Runtime.InvokeAsync(() =>
             {
                 _generation = generation;
                 startChat = _chat;
+
+                if (startChat is null)
+                    RestoreDraft(beforeJob.InitialDraft, beforeJob.InitialDraftGenerationId, beforeJob.InitialContinuations);
             }, lifetime).ConfigureAwait(false);
 
             if (startChat is null)
@@ -1324,7 +1406,7 @@ internal sealed partial class ChatController : ShellController
                 return;
             }
 
-            ScenarioBatchResult batch = await RunBeforeSendBatchAsync(beforeJob.ChatId, startChat, beforeJob.Scenarios, generation.Token).ConfigureAwait(false);
+            ScenarioBatchResult batch = await RunBeforeSendBatchAsync(beforeJob, startChat, generation.Token).ConfigureAwait(false);
 
             if (!batch.AllSucceeded || generation.IsCancellationRequested)
             {
@@ -1345,12 +1427,19 @@ internal sealed partial class ChatController : ShellController
 
                 ApplyCommittedBeforeSendBatch(batch);
 
-                IReadOnlyList<ChatDraftSegment> segments = ChatComposer.Parse(Draft);
+                IReadOnlyList<ChatDraftSegment> segments = ChatComposer.Parse(batch.FinalDraft.Trim());
 
                 if (segments.Count == 0)
-                    return;
+                {
+                    _draftGenerationId = null;
+                    _draftContinuations.Clear();
+                    uncommittedBatchChat = !ReferenceEquals(batch.Chat, startChat) ? batch.Chat : null;
+                }
+                else
+                {
+                    replyJob = AppendDraftMessagesAndBeginReply(beforeJob.Profile, beforeJob.ChatId, segments, startGenerations);
+                }
 
-                replyJob = AppendDraftMessagesAndBeginReply(beforeJob.Profile, beforeJob.ChatId, segments, startGenerations);
                 RefreshVisuals();
                 RefreshRealizedRecords();
                 RefreshLoadedStatistics();
@@ -1364,14 +1453,32 @@ internal sealed partial class ChatController : ShellController
 
         if (replyJob is null)
         {
+            if (uncommittedBatchChat is not null && Data.Chats.Exists(beforeJob.ChatId))
+                _ = await TryWriteChatAsync(beforeJob.ChatId, uncommittedBatchChat, CancellationToken.None).ConfigureAwait(false);
+
             if (!lifetime.IsCancellationRequested)
                 await ReleaseGenerationAsync().ConfigureAwait(false);
 
             return;
         }
 
-        await WriteChatAsync(replyJob.ChatId, replyJob.Chat, lifetime).ConfigureAwait(false);
         await GenerateAsync(replyJob, lifetime).ConfigureAwait(false);
+    }
+
+    private async Task<bool> TryWriteChatAsync(string chatId, Chat chat, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await WriteChatAsync(chatId, chat, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Context.Logger.LogChatSaveFailure(chatId, exception);
+            UIPhrase failureToast = UIPhrase.Of("chatai.chat.save-failed", ("error", exception.Message));
+            await Context.SendEffectsToAllAsync([new ShowNotificationEffect(failureToast, UIColorStyle.Danger)], CancellationToken.None).ConfigureAwait(false);
+            return false;
+        }
     }
 
     private async Task WriteChatAsync(string chatId, Chat chat, CancellationToken cancellationToken)
@@ -1420,6 +1527,12 @@ internal sealed partial class ChatController : ShellController
         try
         {
             await Context.Runtime.InvokeAsync(() => _generation = generation, lifetime).ConfigureAwait(false);
+
+            if (job.PersistInitialChat && Data.Chats.Exists(job.ChatId) && !await TryWriteChatAsync(job.ChatId, job.Chat, CancellationToken.None).ConfigureAwait(false))
+            {
+                backendFailed = true;
+                return;
+            }
 
             if (job.Kind == ReplyKind.Message)
             {
@@ -1558,6 +1671,7 @@ internal sealed partial class ChatController : ShellController
         Persona? persona = null;
         var characterName = AppName;
         var userName = DefaultUserName;
+        IReadOnlyDictionary<string, string> blueprintMacros = FrozenDictionary<string, string>.Empty;
 
         await Context.Runtime.InvokeAsync(() =>
         {
@@ -1565,6 +1679,7 @@ internal sealed partial class ChatController : ShellController
             persona = _persona;
             characterName = CharacterName;
             userName = UserName;
+            blueprintMacros = _blueprintMacros;
         }, cancellationToken).ConfigureAwait(false);
 
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
@@ -1577,8 +1692,9 @@ internal sealed partial class ChatController : ShellController
             Character = character,
             CharacterName = characterName,
             UserName = userName,
+            ExtraMacros = blueprintMacros,
             Persona = persona,
-            Lore = WorldInfo.ArticlesOf(world, projectedHistory, continued, characterName, userName),
+            Lore = WorldInfo.ArticlesOf(world, projectedHistory, continued, characterName, userName, blueprintMacros),
             AuthorsNotes = [settings.AuthorsNote, character?.AuthorsNote, chat.AuthorsNote],
             NotePlacement = settings.AuthorsNotePlacement,
             History = projectedHistory,
@@ -1616,6 +1732,8 @@ internal sealed partial class ChatController : ShellController
         await Context.Runtime.InvokeAsync(() =>
         {
             var cut = Messages.EndsAtLive;
+            var previousTailId = _chat is { Messages.Count: > 0 } ? _chat.Messages[^1].Id : null;
+            var revertedRemakeRecords = false;
             Messages.ClearLive();
             _liveKind = null;
 
@@ -1624,9 +1742,14 @@ internal sealed partial class ChatController : ShellController
                 kept = saveReply ? Ended(job, reader, seed, record) : null;
 
                 if (kept is not null)
+                {
                     _chat = kept;
+                }
                 else if (job.Kind == ReplyKind.Remake)
+                {
+                    revertedRemakeRecords = !ReferenceEquals(_chat.Records, job.PreTurnChat.Records);
                     _chat = job.PreTurnChat;
+                }
 
                 ChatSeed = _chat.Seed;
             }
@@ -1635,14 +1758,21 @@ internal sealed partial class ChatController : ShellController
 
             if (_chat is not null)
             {
-                ShowEnded(job, addedMessage: kept is not null && job.Kind == ReplyKind.Message);
+                var addedMessage = kept is not null && job.Kind == ReplyKind.Message;
+
+                if (addedMessage && previousTailId is not null && Messages.Held(previousTailId) is ChatMessageItem previousTail)
+                    SyncFollowingActions(previousTail, hasFollowing: true);
+
+                ShowEnded(job, addedMessage);
 
                 if (cut && kept is null)
                     SyncTailAfter(job.Item.Id, [], 0);
 
                 RefreshVisuals();
-                RefreshRealizedMessages();
-                RefreshRealizedRecords();
+
+                if (revertedRemakeRecords)
+                    RefreshRealizedRecords();
+
                 RefreshLoadedStatistics();
             }
         }, CancellationToken.None).ConfigureAwait(false);
@@ -1651,8 +1781,8 @@ internal sealed partial class ChatController : ShellController
         {
             if (kept is not null && Data.Chats.Exists(job.ChatId))
             {
-                await WriteChatAsync(job.ChatId, kept, CancellationToken.None).ConfigureAwait(false);
-                GalleryPictures.SweepUnreferencedChatMedia(Data, job.ChatId, kept.Visuals);
+                if (await TryWriteChatAsync(job.ChatId, kept, CancellationToken.None).ConfigureAwait(false))
+                    GalleryPictures.SweepUnreferencedChatMedia(Data, job.ChatId, kept.Visuals);
             }
             else if (job.Kind == ReplyKind.Continuation && prompt is not null)
             {
@@ -1685,12 +1815,12 @@ internal sealed partial class ChatController : ShellController
 
     private void ShowEnded(ReplyJob job, bool addedMessage)
     {
-        if (_chat!.Messages.FirstOrDefault(message => message.Id == job.Item.Id) is ChatMessage message)
-            Show(job.Item, message);
+        if (IndexOf(job.Item.Id) is >= 0 and var at)
+            Show(job.Item, _chat!.Messages[at]);
         else
             _ = Messages.Drop(job.Item.Id);
 
-        ShowLastWords(job.ChatId, _chat.Messages.Count == 0 ? string.Empty : _chat.Messages[^1].Current.Text, bumpToTop: addedMessage);
+        ShowLastWords(job.ChatId, _chat!.Messages.Count == 0 ? string.Empty : _chat.Messages[^1].Current.Text, bumpToTop: addedMessage);
     }
 
     [UICommand]
@@ -1744,9 +1874,9 @@ internal sealed partial class ChatController : ShellController
         Continuation
     }
 
-    private sealed record ReplyJob(ActiveProfile Profile, string ChatId, Chat Chat, Chat PreTurnChat, ReplyKind Kind, ChatMessageItem Item, IReadOnlyList<ChatMessage> History, string? Continued);
+    private sealed record ReplyJob(ActiveProfile Profile, string ChatId, Chat Chat, Chat PreTurnChat, ReplyKind Kind, ChatMessageItem Item, IReadOnlyList<ChatMessage> History, string? Continued, bool PersistInitialChat);
 
-    private sealed record BeforeSendJob(ActiveProfile Profile, string ChatId, IReadOnlyList<StoredDocument<Scenario>> Scenarios);
+    private sealed record BeforeSendJob(ActiveProfile Profile, string ChatId, IReadOnlyList<StoredDocument<Scenario>> Scenarios, string InitialDraft, string? InitialDraftGenerationId, IReadOnlyList<string> InitialContinuations);
 }
 
 internal static partial class ChatLog
@@ -1756,4 +1886,7 @@ internal static partial class ChatLog
 
     [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Prompt of {Tokens} tokens ({Counts}) in a context of {Context}, {Sent} of {Messages} messages.")]
     public static partial void LogPrompt(this ILogger logger, int tokens, TokenCounts counts, int context, int sent, int messages);
+
+    [LoggerMessage(EventId = 3, Level = LogLevel.Error, Message = "Failed to save chat '{ChatId}'.")]
+    public static partial void LogChatSaveFailure(this ILogger logger, string chatId, Exception exception);
 }

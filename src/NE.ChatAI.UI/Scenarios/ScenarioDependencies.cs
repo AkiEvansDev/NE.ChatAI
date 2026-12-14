@@ -106,6 +106,17 @@ internal static class ScenarioDependencies
             {
                 access.ReadsDraft = true;
             }
+            else if (string.Equals(node.Type, ChatStateNode.NodeKey, StringComparison.Ordinal))
+            {
+                access.ReadsDraft = true;
+            }
+            else if (string.Equals(node.Type, VisualNode.NodeKey, StringComparison.Ordinal))
+            {
+                if (FindIncomingSource(document, node.Id, nameof(VisualNode.Target)) is not null)
+                    access.ReadsAnyVisualTarget = true;
+                else
+                    _ = access.ReadVisualTargets.Add(ReadEnum(node, nameof(VisualNode.Target), ChatVisualTarget.Stage));
+            }
             else if (string.Equals(node.Type, WriteDraftNode.NodeKey, StringComparison.Ordinal))
             {
                 access.WritesDraft = true;
@@ -183,7 +194,7 @@ internal static class ScenarioDependencies
         return false;
     }
 
-    private static bool ReadBool(UINode node, string key)
+    internal static bool ReadBool(UINode node, string key)
     {
         if (!node.Values.TryGetValue(key, out var value) || value is null)
             return false;
@@ -265,10 +276,10 @@ internal static class ScenarioDependencies
         if (earlier.ModifiesProjectedHistory && later.ReadsProjectedHistory)
             return true;
 
-        if (TagsOverlap(earlier.WrittenTags, earlier.WritesAnyTag, later.ReadTags, later.ReadsAnyTag))
+        if (TargetsOverlap(earlier.WrittenTags, earlier.WritesAnyTag, later.ReadTags, later.ReadsAnyTag))
             return true;
 
-        if (TagsOverlap(earlier.WrittenTags, earlier.WritesAnyTag, later.WrittenTags, later.WritesAnyTag))
+        if (TargetsOverlap(earlier.WrittenTags, earlier.WritesAnyTag, later.WrittenTags, later.WritesAnyTag))
             return true;
 
         if (earlier.WritesUntaggedRecord && later.WritesUntaggedRecord)
@@ -277,16 +288,13 @@ internal static class ScenarioDependencies
         if (earlier.WritesDraft && (later.ReadsDraft || later.WritesDraft))
             return true;
 
-        if (earlier.WritesAnyVisualTarget && (later.WritesAnyVisualTarget || later.WrittenVisualTargets.Count > 0))
+        if (TargetsOverlap(earlier.WrittenVisualTargets, earlier.WritesAnyVisualTarget, later.ReadVisualTargets, later.ReadsAnyVisualTarget))
             return true;
 
-        if (later.WritesAnyVisualTarget && earlier.WrittenVisualTargets.Count > 0)
-            return true;
-
-        return earlier.WrittenVisualTargets.Overlaps(later.WrittenVisualTargets);
+        return TargetsOverlap(earlier.WrittenVisualTargets, earlier.WritesAnyVisualTarget, later.WrittenVisualTargets, later.WritesAnyVisualTarget);
     }
 
-    private static bool TagsOverlap(HashSet<string> first, bool firstAny, HashSet<string> second, bool secondAny)
+    private static bool TargetsOverlap<T>(HashSet<T> first, bool firstAny, HashSet<T> second, bool secondAny)
     {
         if (firstAny && (secondAny || second.Count > 0))
             return true;
@@ -316,6 +324,10 @@ internal static class ScenarioDependencies
         public bool ReadsDraft { get; set; }
 
         public bool WritesDraft { get; set; }
+
+        public HashSet<ChatVisualTarget> ReadVisualTargets { get; } = [];
+
+        public bool ReadsAnyVisualTarget { get; set; }
 
         public HashSet<ChatVisualTarget> WrittenVisualTargets { get; } = [];
 

@@ -35,6 +35,7 @@ internal sealed partial class SettingsController : ShellController
     public const string RenameDialogKey = "chatai-settings-rename";
     public const string RestoreDefaultsDialogKey = "chatai-settings-restore-defaults";
     public const string DimSliderId = "chatai-settings-background-dim";
+    public const string BlurSliderId = "chatai-settings-background-blur";
 
     public const string ConnectionKind = "connection";
     public const string FormatKind = "format";
@@ -147,9 +148,6 @@ internal sealed partial class SettingsController : ShellController
 
     [RecursiveMember]
     public partial PictureSlot Background { get; set; } = new();
-
-    [RecursiveMember]
-    public partial bool MessageBackground { get; set; }
 
     /// <summary>The global author's note, added to a character's and a chat's.</summary>
     [RecursiveMember]
@@ -302,9 +300,8 @@ internal sealed partial class SettingsController : ShellController
     {
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
 
-        ApplyChatSurface(settings.MessageBackground);
         BackgroundDim = Math.Clamp(settings.BackgroundDim, 0, 1);
-        MessageBackground = settings.MessageBackground;
+        BackgroundBlur = Math.Clamp(settings.BackgroundBlur, 0, AppSettings.MaxBackgroundBlur);
         ShowPinState(settings.PinHash);
         AuthorsNote = settings.AuthorsNote?.TrimEnd('\r', '\n') ?? string.Empty;
         NoteDepth = settings.AuthorsNotePlacement.Depth;
@@ -403,17 +400,6 @@ internal sealed partial class SettingsController : ShellController
     public Task<UICommandResult> RefreshConnectionModelsAsync(CancellationToken cancellationToken)
         => CheckEditedConnectionAsync(cancellationToken);
 
-    /// <summary>Keeps whether the central chat column stands on a subtle surface of its own.</summary>
-    [UICommand]
-    public async Task SaveMessageBackgroundAsync(CancellationToken cancellationToken)
-    {
-        using IDisposable originScope = TrackWriteOrigin();
-        ApplyChatSurface(MessageBackground);
-        AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
-
-        await Data.WriteSettingsAsync(settings with { MessageBackground = MessageBackground }, cancellationToken).ConfigureAwait(false);
-    }
-
     /// <summary>Keeps how far the picture behind the chat is dimmed toward the theme's ground.</summary>
     [UICommand]
     public async Task SaveBackgroundDimAsync(CancellationToken cancellationToken)
@@ -423,6 +409,17 @@ internal sealed partial class SettingsController : ShellController
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
 
         await Data.WriteSettingsAsync(settings with { BackgroundDim = dim }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Keeps how far the picture behind the chat is blurred in CSS pixels.</summary>
+    [UICommand]
+    public async Task SaveBackgroundBlurAsync(CancellationToken cancellationToken)
+    {
+        using IDisposable originScope = TrackWriteOrigin();
+        var blur = Math.Clamp(BackgroundBlur, 0, AppSettings.MaxBackgroundBlur);
+        AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
+
+        await Data.WriteSettingsAsync(settings with { BackgroundBlur = blur }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Opens the name dialog to create a new document of a kind — the defaults, a preset, or a copy of the one shown.</summary>

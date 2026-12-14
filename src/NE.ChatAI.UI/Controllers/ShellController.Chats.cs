@@ -32,10 +32,6 @@ internal sealed partial class CardRow : RecursiveObservable, IBindableItem, ICon
     [RecursiveMember(false)]
     public RecursiveCollection<TagBadge> Tags { get; } = [];
 
-    /// <summary>Shown on the persona new chats are started as.</summary>
-    [RecursiveMember]
-    public partial UIVisibility DefaultVisibility { get; set; } = UIVisibility.Collapsed;
-
     /// <summary>Shown on the character, persona or world active in the open chat.</summary>
     [RecursiveMember]
     public partial UIVisibility ActiveVisibility { get; set; } = UIVisibility.Collapsed;
@@ -76,10 +72,12 @@ internal abstract partial class ShellController
     public const string CharactersList = "characters";
     public const string PersonasList = "personas";
     public const string WorldsList = "worlds";
+    public const string ProfilesList = "profiles";
 
     public const string DeleteCharacterDialogKey = "chatai-panel-delete-character";
     public const string DeletePersonaDialogKey = "chatai-panel-delete-persona";
     public const string DeleteWorldDialogKey = "chatai-panel-delete-world";
+    public const string DeleteProfileDialogKey = "chatai-panel-delete-profile";
     public const string RenameChatDialogKey = "chatai-panel-rename-chat";
     public const string DeleteChatDialogKey = "chatai-panel-delete-chat";
 
@@ -87,6 +85,7 @@ internal abstract partial class ShellController
     private IReadOnlyList<ChatSummary> _chats = [];
     private long _chatsVersion;
     private Dictionary<string, UIThemeColor> _characterTagColors = [with(StringComparer.OrdinalIgnoreCase)];
+    private IReadOnlyList<TagStyle> _characterTagStyles = [];
     private Dictionary<string, UIThemeColor> _personaTagColors = [with(StringComparer.OrdinalIgnoreCase)];
     private Dictionary<string, UIThemeColor> _worldTagColors = [with(StringComparer.OrdinalIgnoreCase)];
 
@@ -99,6 +98,12 @@ internal abstract partial class ShellController
     /// <summary>The world active in the open chat.</summary>
     protected string? ActiveWorldId { get; set; }
 
+    /// <summary>The blueprint profile active in the open chat.</summary>
+    protected string? ActiveProfileId { get; set; }
+
+    /// <summary>The blueprint constructor active in the open chat.</summary>
+    protected string? ActiveBlueprintId { get; set; }
+
     /// <summary>Every character, as the last read of the chats found them.</summary>
     protected IReadOnlyList<StoredDocument<Character>> KnownCharacters { get; private set; } = [];
 
@@ -108,11 +113,18 @@ internal abstract partial class ShellController
     /// <summary>Every world, as the last read of the chats found them.</summary>
     protected IReadOnlyList<StoredDocument<World>> KnownWorlds { get; private set; } = [];
 
+    /// <summary>Every saved blueprint profile, as the last read of the chats found them.</summary>
+    protected IReadOnlyList<StoredDocument<CharacterProfile>> KnownProfiles { get; private set; } = [];
+
+    /// <summary>Every named blueprint constructor schema, as the last read of the chats found them.</summary>
+    protected IReadOnlyList<StoredDocument<Blueprint>> KnownBlueprints { get; private set; } = [];
+
     /// <summary>The open chat's character, which the panel shows each time it opens.</summary>
     protected string? OpenCharacterId { get; set; }
 
-    /// <summary>The character whose chats the panel shows; none, and it shows the characters.</summary>
+    /// <summary>The character or profile whose chats the panel shows; none, and it shows the card lists.</summary>
     private string? _panelCharacterId;
+    private string? _panelProfileId;
     private bool _panelShowingList;
 
     private string? _deletingCardId;
@@ -158,6 +170,12 @@ internal abstract partial class ShellController
     [RecursiveMember]
     public partial UIPhrase WorldsEmpty { get; set; } = new("chatai.chats.no-worlds");
 
+    [RecursiveMember(false)]
+    public RecursiveCollection<CardRow> ProfileRows { get; } = [];
+
+    [RecursiveMember]
+    public partial UIPhrase ProfilesEmpty { get; set; } = new("chatai.chats.no-profiles");
+
     /// <summary>Switches the panel between the card lists and the chosen character's chats in one column.</summary>
     [RecursiveMember]
     public partial UIPanesState ChatsPanes { get; set; } = new(stacked: true);
@@ -191,11 +209,13 @@ internal abstract partial class ShellController
     {
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
         IReadOnlyList<StoredDocument<Character>> characters = (await Data.Characters.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
-        IReadOnlyList<ChatSummary> chats = await Chats.ListAsync(characters, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<StoredDocument<CharacterProfile>> profiles = (await Data.Profiles.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
+        IReadOnlyList<ChatSummary> chats = await Chats.ListAsync(characters, profiles, cancellationToken).ConfigureAwait(false);
         IReadOnlyList<StoredDocument<Persona>> personas = (await Data.Personas.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
         IReadOnlyList<StoredDocument<World>> worlds = (await Data.Worlds.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
+        IReadOnlyList<StoredDocument<Blueprint>> blueprints = (await Data.Blueprints.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
 
-        return new ChatsSnapshot(settings, characters, chats, personas, worlds);
+        return new ChatsSnapshot(settings, characters, chats, personas, worlds, profiles, blueprints);
     }
 
     private void ApplyChatsSnapshot(ChatsSnapshot snapshot, long? expectedVersion = null)
@@ -204,7 +224,10 @@ internal abstract partial class ShellController
         _chats = expectedVersion is long version && version != _chatsVersion ? MergeNewerChatActivity(snapshot.Chats, _chats) : snapshot.Chats;
         KnownPersonas = snapshot.Personas;
         KnownWorlds = snapshot.Worlds;
+        KnownProfiles = snapshot.Profiles;
+        KnownBlueprints = snapshot.Blueprints;
         _characterTagColors = TagBadges.ColorsOf(snapshot.Settings, TagScope.Character);
+        _characterTagStyles = snapshot.Settings.Tags;
         _personaTagColors = TagBadges.ColorsOf(snapshot.Settings, TagScope.Persona);
         _worldTagColors = TagBadges.ColorsOf(snapshot.Settings, TagScope.World);
         DefaultPersonaId = snapshot.Settings.Persona is string persona && KnownPersonas.Any(stored => stored.Id == persona) ? persona : null;
@@ -214,9 +237,30 @@ internal abstract partial class ShellController
         ShowPanelCharacter();
 
         if (_editingCardId is not null)
+        {
             ShowCardWorlds(_editingCardWorld);
 
+            if (_editingCardScope == TagScope.Profile)
+                ShowCardBlueprints(_editingCardBlueprint, includeNone: false);
+        }
+
         OnCardsLoaded();
+    }
+
+    protected (string? Id, Blueprint Blueprint) FindKnownBlueprint(string? preferredId)
+    {
+        if (preferredId is not null)
+        {
+            for (var i = 0; i < KnownBlueprints.Count; i++)
+            {
+                if (string.Equals(KnownBlueprints[i].Id, preferredId, StringComparison.Ordinal))
+                    return (KnownBlueprints[i].Id, KnownBlueprints[i].Document);
+            }
+        }
+
+        return KnownBlueprints.Count > 0
+            ? (KnownBlueprints[0].Id, KnownBlueprints[0].Document)
+            : (null, new Blueprint());
     }
 
     private static List<ChatSummary> MergeNewerChatActivity(IReadOnlyList<ChatSummary> loaded, IReadOnlyList<ChatSummary> current)
@@ -250,7 +294,9 @@ internal abstract partial class ShellController
         IReadOnlyList<StoredDocument<Character>> Characters,
         IReadOnlyList<ChatSummary> Chats,
         IReadOnlyList<StoredDocument<Persona>> Personas,
-        IReadOnlyList<StoredDocument<World>> Worlds
+        IReadOnlyList<StoredDocument<World>> Worlds,
+        IReadOnlyList<StoredDocument<CharacterProfile>> Profiles,
+        IReadOnlyList<StoredDocument<Blueprint>> Blueprints
     );
 
     /// <summary>Notifies subclasses whenever characters, personas and worlds are reloaded.</summary>
@@ -265,6 +311,7 @@ internal abstract partial class ShellController
         {
             PersonasList => (KnownPersonas.SelectMany(static stored => stored.Document.Tags), _personaTagColors),
             WorldsList => (KnownWorlds.SelectMany(static stored => stored.Document.Tags), _worldTagColors),
+            ProfilesList => (KnownProfiles.SelectMany(static stored => stored.Document.Tags), _characterTagColors),
             _ => (KnownCharacters.SelectMany(static stored => stored.Document.Tags), _characterTagColors)
         };
         string[] knownTags = [.. source.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase)];
@@ -310,6 +357,7 @@ internal abstract partial class ShellController
         ShowCharacters();
         ShowPersonas();
         ShowWorlds();
+        ShowProfiles();
         SyncActiveChat();
     }
 
@@ -327,7 +375,7 @@ internal abstract partial class ShellController
         CharactersEmpty = new UIPhrase(KnownCharacters.Count == 0 ? "chatai.chats.no-characters" : "chatai.chats.no-match");
     }
 
-    private static void SyncCardRows<TCard>(RecursiveCollection<CardRow> rows, List<StoredDocument<TCard>> shown, Func<string, string?> avatarOf, IReadOnlyDictionary<string, UIThemeColor> tagColors, string? activeId, string? defaultId = null)
+    private static void SyncCardRows<TCard>(RecursiveCollection<CardRow> rows, List<StoredDocument<TCard>> shown, Func<string, string?> avatarOf, IReadOnlyDictionary<string, UIThemeColor> tagColors, string? activeId)
         where TCard : Card
     {
         HashSet<string> kept = [with(StringComparer.Ordinal)];
@@ -345,14 +393,12 @@ internal abstract partial class ShellController
         {
             StoredDocument<TCard> stored = shown[i];
             var avatar = avatarOf(stored.Id);
-            UIVisibility defaultVisibility = defaultId is not null && stored.Id == defaultId ? UIVisibility.Visible : UIVisibility.Collapsed;
             UIVisibility activeVisibility = activeId is not null && stored.Id == activeId ? UIVisibility.Visible : UIVisibility.Collapsed;
 
             if (rows.TryGet(stored.Id, out CardRow? existing))
             {
                 existing.Name = stored.Document.Name;
                 existing.Avatar = avatar;
-                existing.DefaultVisibility = defaultVisibility;
                 existing.ActiveVisibility = activeVisibility;
                 TagBadges.Fill(existing.Tags, stored.Document.Tags, tagColors);
 
@@ -362,7 +408,6 @@ internal abstract partial class ShellController
             else
             {
                 CardRow added = RowOf(stored.Id, stored.Document, avatar, tagColors);
-                added.DefaultVisibility = defaultVisibility;
                 added.ActiveVisibility = activeVisibility;
                 rows.Insert(i, added);
             }
@@ -390,7 +435,7 @@ internal abstract partial class ShellController
                 .ThenBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase)
         ];
 
-        SyncCardRows(PersonaRows, shown, Pictures.PersonaAvatarOf, _personaTagColors, activePersonaId, DefaultPersonaId);
+        SyncCardRows(PersonaRows, shown, Pictures.PersonaAvatarOf, _personaTagColors, activePersonaId);
         PersonasEmpty = new UIPhrase(KnownPersonas.Count == 0 ? "chatai.chats.no-personas" : "chatai.chats.no-match");
     }
 
@@ -408,15 +453,53 @@ internal abstract partial class ShellController
         WorldsEmpty = new UIPhrase(KnownWorlds.Count == 0 ? "chatai.chats.no-worlds" : "chatai.chats.no-match");
     }
 
+    /// <summary>The saved blueprint profiles, the active chat's one first, then the rest by name.</summary>
+    private void ShowProfiles()
+    {
+        List<StoredDocument<CharacterProfile>> shown =
+        [
+            .. KnownProfiles
+                .OrderByDescending(stored => stored.Id == ActiveProfileId)
+                .ThenBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase)
+        ];
+
+        SyncCardRows(ProfileRows, shown, Pictures.ProfileAvatarOf, _characterTagColors, ActiveProfileId);
+        ProfilesEmpty = new UIPhrase(KnownProfiles.Count == 0 ? "chatai.chats.no-profiles" : "chatai.chats.no-match");
+    }
+
     private void SyncActiveChat()
     {
         for (var i = 0; i < ChatEntries.Count; i++)
             ChatEntries[i].ActiveVisibility = ChatEntries[i].Id == OpenChatId ? UIVisibility.Visible : UIVisibility.Collapsed;
     }
 
-    /// <summary>The panel's character with its chats; a character gone, or none, and the panel shows the list instead.</summary>
+    /// <summary>The panel's character or profile with its chats; a card gone, or none, and the panel shows the list instead.</summary>
     private void ShowPanelCharacter()
     {
+        if (_panelProfileId is string profileId && KnownProfiles.FirstOrDefault(stored => stored.Id == profileId) is StoredDocument<CharacterProfile> profile)
+        {
+            var profileAvatar = Pictures.ProfileAvatarOf(profileId);
+            var panelKey = "profile:" + profileId;
+
+            if (string.Equals(PanelCharacter.Id, panelKey, StringComparison.Ordinal))
+            {
+                PanelCharacter.Name = profile.Document.Name;
+                PanelCharacter.Avatar = profileAvatar;
+            }
+            else
+            {
+                ChatSearch = string.Empty;
+                PanelCharacter = new CardRow { Id = panelKey, Name = profile.Document.Name, Avatar = profileAvatar };
+            }
+
+            List<ChatSummary> profileChats = [.. _chats.Where(chat => chat.ProfileId == profileId)];
+            SyncChatEntries(profileChats);
+            ChatsPanes.ShowDetail();
+            return;
+        }
+
+        _panelProfileId = null;
+
         if (_panelCharacterId is not string characterId || KnownCharacters.FirstOrDefault(stored => stored.Id == characterId) is not StoredDocument<Character> character)
         {
             if (ChatEntries.Count > 0)
@@ -464,7 +547,8 @@ internal abstract partial class ShellController
         {
             ChatSummary chat = chats[i];
             UIPhrase title = EntryTitle(chat);
-            var preview = Preview(chat.LastText, chat.LastIsGreeting, chat.CharacterId, chat.PersonaId, chat.CharacterName);
+            var effectiveName = !string.IsNullOrWhiteSpace(chat.ProfileName) ? chat.ProfileName : chat.CharacterName;
+            var preview = Preview(chat.LastText, chat.LastIsGreeting, chat.CharacterId, chat.PersonaId, effectiveName, chat.ProfileId);
             UIPhrase description = UIPhrase.Text(preview);
             UIVisibility descriptionVisibility = preview.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
             UIVisibility activeVisibility = chat.Id == OpenChatId ? UIVisibility.Visible : UIVisibility.Collapsed;
@@ -494,33 +578,40 @@ internal abstract partial class ShellController
     }
 
     private static UIPhrase EntryTitle(ChatSummary chat)
-        => !string.IsNullOrWhiteSpace(chat.Title)
-            ? UIPhrase.Text(chat.Title)
-            : chat.LastAt == DateTimeOffset.MinValue
-                ? UIPhrase.Text(chat.Name)
-                : UIPhrase.Of("chatai.chats.at", ("at", new UIMoment(chat.LastAt, UITimestampFormat.Relative)));
+    {
+        if (!string.IsNullOrWhiteSpace(chat.Title))
+            return UIPhrase.Text(chat.Title);
+
+        return chat.LastAt == DateTimeOffset.MinValue
+            ? UIPhrase.Text(chat.Name)
+            : UIPhrase.Of("chatai.chats.at", ("at", new UIMoment(chat.LastAt, UITimestampFormat.Relative)));
+    }
 
     /// <summary>The chat's last words on one line, with greeting name macros expanded and inline markup taken off.</summary>
-    private string Preview(string lastText, bool expandNames, string? characterId, string? chatPersonaId, string? fallbackCharacterName = null)
+    private string Preview(string lastText, bool expandNames, string? characterId, string? chatPersonaId, string? fallbackCharacterName = null, string? profileId = null)
     {
-        var expanded = expandNames ? ExpandPreviewNames(lastText, characterId, chatPersonaId, fallbackCharacterName) : lastText;
+        var expanded = expandNames ? ExpandPreviewNames(lastText, characterId, chatPersonaId, fallbackCharacterName, profileId) : lastText;
         var text = UIInlineMarkup.ToPlainText(expanded).ReplaceLineEndings(" ").Trim();
 
         return text.Length <= PreviewLength ? text : string.Concat(text.AsSpan(0, PreviewLength), "…");
     }
 
-    private string ExpandPreviewNames(string text, string? characterId, string? chatPersonaId, string? fallbackCharacterName)
+    private string ExpandPreviewNames(string text, string? characterId, string? chatPersonaId, string? fallbackCharacterName, string? profileId)
     {
         if (!text.Contains("{{", StringComparison.Ordinal))
             return text;
 
         Character? character = characterId is null ? null : KnownCharacters.FirstOrDefault(stored => stored.Id == characterId)?.Document;
-        var characterName = !string.IsNullOrWhiteSpace(character?.Name)
-            ? character.Name
-            : !string.IsNullOrWhiteSpace(fallbackCharacterName) ? fallbackCharacterName : AppName;
+        CharacterProfile? profile = profileId is null ? null : KnownProfiles.FirstOrDefault(stored => stored.Id == profileId)?.Document;
+        var characterName = !string.IsNullOrWhiteSpace(profile?.Name)
+            ? profile.Name
+            : !string.IsNullOrWhiteSpace(fallbackCharacterName)
+                ? fallbackCharacterName
+                : !string.IsNullOrWhiteSpace(character?.Name) ? character.Name : AppName;
+        var cardPersona = !string.IsNullOrWhiteSpace(character?.Persona) ? character.Persona : profile?.Persona;
         var effectivePersonaId = !string.IsNullOrWhiteSpace(chatPersonaId)
             ? chatPersonaId
-            : !string.IsNullOrWhiteSpace(character?.Persona) ? character.Persona : DefaultPersonaId;
+            : !string.IsNullOrWhiteSpace(cardPersona) ? cardPersona : DefaultPersonaId;
         var personaName = effectivePersonaId is null
             ? null
             : KnownPersonas.FirstOrDefault(stored => stored.Id == effectivePersonaId)?.Document.Name;
@@ -536,35 +627,58 @@ internal abstract partial class ShellController
     protected string? CharacterOfChat(string chatId)
         => _chats.FirstOrDefault(chat => chat.Id == chatId)?.CharacterId;
 
+    protected string? ProfileOfChat(string chatId)
+        => _chats.FirstOrDefault(chat => chat.Id == chatId)?.ProfileId;
+
     protected bool HasChatSummary(string chatId)
         => _chats.Any(chat => chat.Id == chatId);
 
-    protected void FollowChatImmediate(string? characterId)
+    protected void FollowChatImmediate(string? characterId, string? profileId = null)
     {
-        OpenCharacterId = characterId;
-        _panelCharacterId = characterId;
-        _panelShowingList = false;
+        if (profileId is not null)
+        {
+            OpenCharacterId = null;
+            ActiveProfileId = profileId;
+            _panelCharacterId = null;
+            _panelProfileId = profileId;
+            _panelShowingList = false;
+
+            if (PanelList != ProfilesList)
+            {
+                PanelList = ProfilesList;
+                TagFilter = [];
+                ShowTagFilter();
+            }
+        }
+        else
+        {
+            OpenCharacterId = characterId;
+            _panelProfileId = null;
+            _panelCharacterId = characterId;
+            _panelShowingList = false;
+
+            if (characterId is not null && PanelList != CharactersList)
+            {
+                PanelList = CharactersList;
+                TagFilter = [];
+                ShowTagFilter();
+            }
+        }
+
         ShowCards();
         ShowPanelCharacter();
     }
 
-    /// <summary>
-    /// The page opened <paramref name="chatId"/>, a chat of <paramref name="characterId"/>: the panel shows that character from now
-    /// on; a chat it has not read yet — one just started — has the chats read again.
-    /// </summary>
-    protected async Task FollowChatAsync(string chatId, string? characterId, CancellationToken cancellationToken)
+    /// <summary>The page opened <paramref name="chatId"/>: the panel tracks its owning character or profile, reloading when newly created.</summary>
+    protected async Task FollowChatAsync(string chatId, string? characterId, string? profileId, CancellationToken cancellationToken)
     {
-        OpenCharacterId = characterId;
-        _panelCharacterId = characterId;
-        _panelShowingList = false;
-
         if (_chats.Any(chat => chat.Id == chatId))
         {
-            ShowCards();
-            ShowPanelCharacter();
+            FollowChatImmediate(characterId, profileId);
         }
         else
         {
+            FollowChatImmediate(characterId, profileId);
             await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
         }
     }
@@ -577,7 +691,8 @@ internal abstract partial class ShellController
         if (!ChatEntries.TryGet(chatId, out ChatRow? entry))
             return;
 
-        var preview = Preview(lastText, lastIsGreeting, updatedSummary?.CharacterId, updatedSummary?.PersonaId, updatedSummary?.CharacterName);
+        var effectivePreviewName = !string.IsNullOrWhiteSpace(updatedSummary?.ProfileName) ? updatedSummary.ProfileName : updatedSummary?.CharacterName;
+        var preview = Preview(lastText, lastIsGreeting, updatedSummary?.CharacterId, updatedSummary?.PersonaId, effectivePreviewName, updatedSummary?.ProfileId);
         entry.Description = UIPhrase.Text(preview);
         entry.DescriptionVisibility = preview.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
 
@@ -628,16 +743,18 @@ internal abstract partial class ShellController
         return updated;
     }
 
-    /// <summary>The chats panel opening reads the chats in the background without blocking row clicks, restoring the open chat's character unless the reader stepped back to the list.</summary>
+    /// <summary>The chats panel opening reads the chats in the background without blocking row clicks, restoring the open chat's character or profile unless the reader stepped back to the list.</summary>
     [UICommand(ConcurrencyMode = UICommandConcurrencyMode.Background)]
     public async Task LoadChatsPanelAsync(CancellationToken cancellationToken)
     {
         string? previousPanelCharacterId = null;
+        string? previousPanelProfileId = null;
         var versionBefore = 0L;
 
         await Context.Runtime.InvokeAsync(() =>
         {
             previousPanelCharacterId = _panelCharacterId;
+            previousPanelProfileId = _panelProfileId;
             versionBefore = _chatsVersion;
         }, cancellationToken).ConfigureAwait(false);
 
@@ -645,8 +762,22 @@ internal abstract partial class ShellController
 
         await Context.Runtime.InvokeAsync(() =>
         {
-            if (!_panelShowingList && string.Equals(_panelCharacterId, previousPanelCharacterId, StringComparison.Ordinal))
-                _panelCharacterId = OpenCharacterId;
+            if (!_panelShowingList
+                && string.Equals(_panelCharacterId, previousPanelCharacterId, StringComparison.Ordinal)
+                && string.Equals(_panelProfileId, previousPanelProfileId, StringComparison.Ordinal))
+            {
+                if (ActiveProfileId is not null)
+                {
+                    _panelCharacterId = null;
+                    _panelProfileId = ActiveProfileId;
+                    PanelList = ProfilesList;
+                }
+                else
+                {
+                    _panelProfileId = null;
+                    _panelCharacterId = OpenCharacterId;
+                }
+            }
 
             ApplyChatsSnapshot(snapshot, versionBefore);
         }, cancellationToken).ConfigureAwait(false);
@@ -657,7 +788,7 @@ internal abstract partial class ShellController
     public void SwitchList(string list)
     {
         _panelShowingList = true;
-        var next = list is PersonasList or WorldsList ? list : CharactersList;
+        var next = list is PersonasList or WorldsList or ProfilesList ? list : CharactersList;
 
         if (PanelList != next)
         {
@@ -678,6 +809,7 @@ internal abstract partial class ShellController
             return UICommandResult.Ok();
 
         if ((scope == TagScope.Character && (Activity.IsCharacterGenerating(cardId) || (IsGenerating && cardId == OpenCharacterId)))
+            || (scope == TagScope.Profile && (Activity.IsProfileGenerating(cardId) || (IsGenerating && cardId == ActiveProfileId)))
             || (scope == TagScope.Persona && Activity.IsPersonaGenerating(cardId)))
         {
             return Notify("chatai.chat.busy", UIColorStyle.Info);
@@ -702,6 +834,13 @@ internal abstract partial class ShellController
                 questionKey = "chatai.world.delete.question";
                 dialogKey = DeleteWorldDialogKey;
                 list = WorldsList;
+                break;
+
+            case TagScope.Profile:
+                name = KnownProfiles.FirstOrDefault(stored => stored.Id == cardId)?.Document.Name;
+                questionKey = "chatai.profile.delete.question";
+                dialogKey = DeleteProfileDialogKey;
+                list = ProfilesList;
                 break;
 
             case TagScope.Character:
@@ -738,6 +877,7 @@ internal abstract partial class ShellController
         {
             PersonasList => DeletePersonaDialogKey,
             WorldsList => DeleteWorldDialogKey,
+            ProfilesList => DeleteProfileDialogKey,
             _ => DeleteCharacterDialogKey
         };
 
@@ -745,6 +885,7 @@ internal abstract partial class ShellController
             return UICommandResult.Ok([new CloseDialogEffect(dialogKey)]);
 
         if ((list == CharactersList && (Activity.IsCharacterGenerating(cardId) || (IsGenerating && cardId == OpenCharacterId)))
+            || (list == ProfilesList && (Activity.IsProfileGenerating(cardId) || (IsGenerating && cardId == ActiveProfileId)))
             || (list == PersonasList && Activity.IsPersonaGenerating(cardId)))
         {
             return UICommandResult.Ok([new CloseDialogEffect(dialogKey), new ShowNotificationEffect("chatai.chat.busy", UIColorStyle.Info)]);
@@ -776,6 +917,12 @@ internal abstract partial class ShellController
                         await Data.Characters.WriteAsync(stored.Id, stored.Document with { Persona = null }, cancellationToken).ConfigureAwait(false);
                 }
 
+                foreach (StoredDocument<CharacterProfile> stored in KnownProfiles)
+                {
+                    if (string.Equals(stored.Document.Persona, cardId, StringComparison.Ordinal))
+                        await Data.Profiles.WriteAsync(stored.Id, stored.Document with { Persona = null }, cancellationToken).ConfigureAwait(false);
+                }
+
                 break;
 
             case WorldsList:
@@ -795,6 +942,20 @@ internal abstract partial class ShellController
                     if (string.Equals(stored.Document.World, cardId, StringComparison.Ordinal))
                         await Data.Personas.WriteAsync(stored.Id, stored.Document with { World = null }, cancellationToken).ConfigureAwait(false);
                 }
+
+                foreach (StoredDocument<CharacterProfile> stored in KnownProfiles)
+                {
+                    if (string.Equals(stored.Document.World, cardId, StringComparison.Ordinal))
+                        await Data.Profiles.WriteAsync(stored.Id, stored.Document with { World = null }, cancellationToken).ConfigureAwait(false);
+                }
+
+                break;
+
+            case ProfilesList:
+                _ = await Chats.DeleteProfileAsync(cardId, cancellationToken).ConfigureAwait(false);
+
+                if (ActiveProfileId == cardId)
+                    ActiveProfileId = null;
 
                 break;
 
@@ -826,6 +987,7 @@ internal abstract partial class ShellController
         if (IsGenerating && characterId != OpenCharacterId)
             return Notify("chatai.chat.busy", UIColorStyle.Info);
 
+        _panelProfileId = null;
         _panelCharacterId = characterId;
         _panelShowingList = false;
         ShowPanelCharacter();
@@ -848,20 +1010,58 @@ internal abstract partial class ShellController
         if (await StartPanelChatAsync(cancellationToken).ConfigureAwait(false) is not string chatId)
             return Notify("chatai.chats.character-gone", UIColorStyle.Warning);
 
-        await PrependCreatedChatAsync(chatId, characterId, cancellationToken).ConfigureAwait(false);
+        await PrependCreatedChatAsync(chatId, characterId, profileId: null, cancellationToken).ConfigureAwait(false);
         ShowCards();
         ShowPanelCharacter();
 
         return await ShowChatAsync(chatId, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task PrependCreatedChatAsync(string chatId, string characterId, CancellationToken cancellationToken)
+    /// <summary>A profile picked: the panel shows its chats and the last one opens; with none, a chat is started.</summary>
+    [UICommand]
+    public async Task<UICommandResult> OpenProfileAsync(string profileId, CancellationToken cancellationToken)
+    {
+        if (IsGenerating && profileId != ActiveProfileId)
+            return Notify("chatai.chat.busy", UIColorStyle.Info);
+
+        _panelCharacterId = null;
+        _panelProfileId = profileId;
+        _panelShowingList = false;
+        ShowPanelCharacter();
+
+        if (_panelProfileId is null)
+            return Notify("chatai.chats.profile-gone", UIColorStyle.Warning);
+
+        if (ChatEntries.Count > 0)
+        {
+            var targetChatId = profileId == ActiveProfileId && OpenChatId is string current && ChatEntries.Any(entry => entry.Id == current)
+                ? current
+                : ChatEntries[0].Id;
+
+            return await ShowChatAsync(targetChatId, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (IsGenerating)
+            return Notify("chatai.chat.busy", UIColorStyle.Info);
+
+        if (await StartPanelProfileChatAsync(cancellationToken).ConfigureAwait(false) is not string chatId)
+            return Notify("chatai.chats.profile-gone", UIColorStyle.Warning);
+
+        await PrependCreatedChatAsync(chatId, characterId: null, profileId, cancellationToken).ConfigureAwait(false);
+        ShowCards();
+        ShowPanelCharacter();
+
+        return await ShowChatAsync(chatId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task PrependCreatedChatAsync(string chatId, string? characterId, string? profileId, CancellationToken cancellationToken)
     {
         if (await Chats.ReadAsync(chatId, cancellationToken).ConfigureAwait(false) is not Chat created)
             return;
 
-        Character? character = KnownCharacters.FirstOrDefault(stored => stored.Id == characterId)?.Document;
-        ChatSummary summary = ChatLibrary.Summarize(chatId, created, character);
+        Character? character = characterId is null ? null : KnownCharacters.FirstOrDefault(stored => stored.Id == characterId)?.Document;
+        CharacterProfile? profile = profileId is null ? null : KnownProfiles.FirstOrDefault(stored => stored.Id == profileId)?.Document;
+        ChatSummary summary = ChatLibrary.Summarize(chatId, created, character, profile);
         List<ChatSummary> next = [with(_chats.Count + 1)];
         next.Add(summary);
 
@@ -886,6 +1086,18 @@ internal abstract partial class ShellController
         Character? character = await Data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false);
 
         return await Chats.StartAsync(characterId, ChatLibrary.ResolvePersonaId(Data, chat: null, character, settings.Persona), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string?> StartPanelProfileChatAsync(CancellationToken cancellationToken)
+    {
+        using IDisposable originScope = TrackWriteOrigin();
+
+        if (_panelProfileId is not string profileId)
+            return null;
+
+        AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
+
+        return await Chats.StartProfileAsync(profileId, settings.Persona, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>A chat row clicked in the panel's chat list.</summary>
@@ -981,14 +1193,30 @@ internal abstract partial class ShellController
     public void ShowCharacterList()
     {
         _panelCharacterId = null;
+        _panelProfileId = null;
         _panelShowingList = true;
         ShowPanelCharacter();
     }
 
-    /// <summary>Starts a chat with the panel's character and opens it.</summary>
+    /// <summary>Starts a chat with the panel's character or profile and opens it.</summary>
     [UICommand]
     public async Task<UICommandResult> StartChatAsync(CancellationToken cancellationToken)
     {
+        if (_panelProfileId is string profileId)
+        {
+            if (IsGenerating)
+                return Notify("chatai.chat.busy", UIColorStyle.Info);
+
+            if (await StartPanelProfileChatAsync(cancellationToken).ConfigureAwait(false) is not string profileChatId)
+                return Notify("chatai.chats.profile-gone", UIColorStyle.Warning);
+
+            await PrependCreatedChatAsync(profileChatId, characterId: null, profileId, cancellationToken).ConfigureAwait(false);
+            ShowCards();
+            ShowPanelCharacter();
+
+            return await ShowChatAsync(profileChatId, cancellationToken).ConfigureAwait(false);
+        }
+
         if (_panelCharacterId is null)
             return UICommandResult.Ok();
 
@@ -998,7 +1226,7 @@ internal abstract partial class ShellController
         if (await StartPanelChatAsync(cancellationToken).ConfigureAwait(false) is not string chatId)
             return Notify("chatai.chats.character-gone", UIColorStyle.Warning);
 
-        await PrependCreatedChatAsync(chatId, _panelCharacterId, cancellationToken).ConfigureAwait(false);
+        await PrependCreatedChatAsync(chatId, _panelCharacterId, profileId: null, cancellationToken).ConfigureAwait(false);
         ShowCards();
         ShowPanelCharacter();
 

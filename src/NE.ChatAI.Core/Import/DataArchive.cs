@@ -27,9 +27,9 @@ public enum DataArchiveScopes
 }
 
 /// <summary>What an imported data archive wrote into the data folder.</summary>
-public sealed record DataArchiveImportSummary(bool Settings, int Presets, int Characters, int Personas, int Worlds, int Chats)
+public sealed record DataArchiveImportSummary(bool Settings, int Presets, int Characters, int Personas, int Worlds, int Chats, int Profiles = 0, bool Blueprint = false)
 {
-    public bool IsEmpty => !Settings && Presets == 0 && Characters == 0 && Personas == 0 && Worlds == 0 && Chats == 0;
+    public bool IsEmpty => !Settings && Presets == 0 && Characters == 0 && Personas == 0 && Worlds == 0 && Chats == 0 && Profiles == 0 && !Blueprint;
 }
 
 /// <summary>Packs selected parts of a <see cref="DataFolder"/> into a <c>.zip</c> archive and restores them back in place.</summary>
@@ -39,6 +39,8 @@ public static class DataArchive
     public const long MaxExpandedBytes = 256L * 1024 * 1024;
 
     private const string SettingsFile = "settings.json";
+    private const string LegacyBlueprintFile = "blueprint.json";
+    private const string BlueprintsFolder = "blueprints";
     private const string ConnectionsFolder = "connections";
     private const string FormatsFolder = "instruct";
     private const string SystemPromptsFolder = "sysprompts";
@@ -49,6 +51,7 @@ public static class DataArchive
     private const string CharactersFolder = "characters";
     private const string PersonasFolder = "personas";
     private const string WorldsFolder = "worlds";
+    private const string ProfilesFolder = "profiles";
     private const string ChatsFolder = "chats";
 
     private static readonly Uri DefaultKoboldAddress = new("http://localhost:5001/");
@@ -99,9 +102,11 @@ public static class DataArchive
 
             if (scopes.HasFlag(DataArchiveScopes.Content))
             {
+                await AddCardFoldersAsync(archive, data.Root, BlueprintsFolder, "blueprint", cancellationToken).ConfigureAwait(false);
                 await AddCardFoldersAsync(archive, data.Root, CharactersFolder, "character", cancellationToken).ConfigureAwait(false);
                 await AddCardFoldersAsync(archive, data.Root, PersonasFolder, "persona", cancellationToken).ConfigureAwait(false);
                 await AddCardFoldersAsync(archive, data.Root, WorldsFolder, "world", cancellationToken).ConfigureAwait(false);
+                await AddCardFoldersAsync(archive, data.Root, ProfilesFolder, "profile", cancellationToken).ConfigureAwait(false);
             }
 
             if (scopes.HasFlag(DataArchiveScopes.Chats))
@@ -310,11 +315,14 @@ public static class DataArchive
         var characters = 0;
         var personas = 0;
         var worlds = 0;
+        var profiles = 0;
+        var blueprintImported = false;
         var chats = 0;
         List<string> importedConnections = [];
         HashSet<string> validCards = [with(StringComparer.Ordinal)];
         List<(string Folder, string Id, string FileName, byte[] Content)> companionFiles = [];
         List<(string CharId, string ImageId, string Ext, byte[] Content)> characterImages = [];
+        List<(string BlueprintId, string ImageId, string Ext, byte[] Content)> blueprintImages = [];
         List<(string Id, string Ext, byte[] Content)> chatPictures = [];
         List<(string ChatId, string ImageId, string Ext, byte[] Content)> chatMedia = [];
 
@@ -327,6 +335,21 @@ public static class DataArchive
 
             if (parts.Length == 1)
             {
+                if (manifest.Content && string.Equals(parts[0], LegacyBlueprintFile, StringComparison.OrdinalIgnoreCase) && DocumentJson.TryRead<Blueprint>(content) is Blueprint legacyBlueprint)
+                {
+                    var legacyName = string.IsNullOrWhiteSpace(legacyBlueprint.Name) ? Blueprint.DefaultName : legacyBlueprint.Name.Trim();
+                    DocumentListing<Blueprint> existingBlueprints = await data.Blueprints.ListAsync(cancellationToken).ConfigureAwait(false);
+                    var existingId = existingBlueprints.Items.FirstOrDefault(item => string.Equals(item.Document.Name, legacyName, StringComparison.OrdinalIgnoreCase))?.Id;
+
+                    if (existingId is not null)
+                        await data.Blueprints.WriteAsync(existingId, legacyBlueprint with { Name = legacyName }, cancellationToken).ConfigureAwait(false);
+                    else
+                        _ = await data.Blueprints.CreateAsync(legacyBlueprint with { Name = legacyName }, cancellationToken).ConfigureAwait(false);
+
+                    blueprintImported = true;
+                    continue;
+                }
+
                 var stem = Path.GetFileNameWithoutExtension(parts[0]);
                 var ext = Path.GetExtension(parts[0]);
 
@@ -347,6 +370,15 @@ public static class DataArchive
                 {
                     if (manifest.Chats && await ImportChatEntryAsync(data, id, content, cancellationToken).ConfigureAwait(false))
                         chats++;
+                }
+                else if (parts[0] == BlueprintsFolder)
+                {
+                    if (manifest.Content && DocumentJson.TryRead<Blueprint>(content) is Blueprint incomingBlueprint)
+                    {
+                        var blueprintName = string.IsNullOrWhiteSpace(incomingBlueprint.Name) ? Blueprint.DefaultName : incomingBlueprint.Name.Trim();
+                        await data.Blueprints.WriteAsync(id, incomingBlueprint with { Name = blueprintName }, cancellationToken).ConfigureAwait(false);
+                        blueprintImported = true;
+                    }
                 }
                 else if (manifest.Settings && await ImportPresetEntryAsync(data, parts[0], id, content, cancellationToken).ConfigureAwait(false))
                 {
@@ -401,6 +433,10 @@ public static class DataArchive
                         personas++;
                     else if (kind == WorldsFolder)
                         worlds++;
+                    else if (kind == ProfilesFolder)
+                        profiles++;
+                    else if (kind == BlueprintsFolder)
+                        blueprintImported = true;
                 }
                 else
                 {
@@ -420,6 +456,8 @@ public static class DataArchive
 
                 if (parts[0] == CharactersFolder && manifest.Content)
                     characterImages.Add((parts[1], imageId, ext.ToLowerInvariant(), content));
+                else if (parts[0] == BlueprintsFolder && manifest.Content)
+                    blueprintImages.Add((parts[1], imageId, ext.ToLowerInvariant(), content));
                 else if (parts[0] == ChatsFolder && manifest.Chats)
                     chatMedia.Add((parts[1], imageId, ext.ToLowerInvariant(), content));
             }
@@ -439,6 +477,17 @@ public static class DataArchive
                 _ = Directory.CreateDirectory(charGalleryFolder);
                 PictureFiles.Delete(charGalleryFolder, imageId);
                 await AtomicFile.WriteAsync(Path.Combine(charGalleryFolder, imageId + ext), content, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        foreach ((var bpId, var imageId, var ext, var content) in blueprintImages)
+        {
+            if (validCards.Contains($"{BlueprintsFolder}/{bpId}") || data.Blueprints.Exists(bpId))
+            {
+                var bpGalleryFolder = GalleryPictures.BlueprintFolderOf(data, bpId);
+                _ = Directory.CreateDirectory(bpGalleryFolder);
+                PictureFiles.Delete(bpGalleryFolder, imageId);
+                await AtomicFile.WriteAsync(Path.Combine(bpGalleryFolder, imageId + ext), content, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -485,10 +534,13 @@ public static class DataArchive
             await Profiles.UpgradeLegacyScenariosAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
-        if (presets > 0 || characters > 0 || personas > 0 || worlds > 0)
+        if (manifest.Content)
+            await data.MigrateLegacyBlueprintsAsync(cancellationToken).ConfigureAwait(false);
+
+        if (presets > 0 || characters > 0 || personas > 0 || worlds > 0 || profiles > 0 || blueprintImported)
             await DocumentRenames.SyncAllIdsAsync(data, cancellationToken).ConfigureAwait(false);
 
-        return new DataArchiveImportSummary(settingsApplied, presets, characters, personas, worlds, chats);
+        return new DataArchiveImportSummary(settingsApplied, presets, characters, personas, worlds, chats, profiles, blueprintImported);
     }
 
     private static async Task<Dictionary<string, byte[]>> ReadEntriesAsync(ReadOnlyMemory<byte> archiveBytes, CancellationToken cancellationToken)
@@ -571,7 +623,7 @@ public static class DataArchive
     }
 
     private static bool IsKnownRootSegment(string segment)
-        => segment is ManifestFile or SettingsFile or ConnectionsFolder or FormatsFolder or SystemPromptsFolder or PromptsFolder or SamplersFolder or ScenariosFolder or ImagesFolder or CharactersFolder or PersonasFolder or WorldsFolder or ChatsFolder
+        => segment is ManifestFile or SettingsFile or LegacyBlueprintFile or BlueprintsFolder or ConnectionsFolder or FormatsFolder or SystemPromptsFolder or PromptsFolder or SamplersFolder or ScenariosFolder or ImagesFolder or CharactersFolder or PersonasFolder or WorldsFolder or ProfilesFolder or ChatsFolder
             || (string.Equals(Path.GetFileNameWithoutExtension(segment), CardPictures.Background, StringComparison.OrdinalIgnoreCase) && PictureFiles.IsExtension(Path.GetExtension(segment)));
 
     private static async Task<string?> FindDefaultConnectionPlaceholderAsync(DataFolder data, CancellationToken cancellationToken)
@@ -634,6 +686,12 @@ public static class DataArchive
         if (folder == WorldsFolder && string.Equals(fileName, "world.json", StringComparison.OrdinalIgnoreCase))
             return (await WriteVerifiedAsync(data.Worlds, id, content, cancellationToken).ConfigureAwait(false), WorldsFolder);
 
+        if (folder == ProfilesFolder && string.Equals(fileName, "profile.json", StringComparison.OrdinalIgnoreCase))
+            return (await WriteVerifiedAsync(data.Profiles, id, content, cancellationToken).ConfigureAwait(false), ProfilesFolder);
+
+        if (folder == BlueprintsFolder && string.Equals(fileName, "blueprint.json", StringComparison.OrdinalIgnoreCase))
+            return (await WriteVerifiedAsync(data.Blueprints, id, content, cancellationToken).ConfigureAwait(false), BlueprintsFolder);
+
         return (false, null);
     }
 
@@ -643,6 +701,8 @@ public static class DataArchive
             CharactersFolder => data.Characters.Exists(id),
             PersonasFolder => data.Personas.Exists(id),
             WorldsFolder => data.Worlds.Exists(id),
+            ProfilesFolder => data.Profiles.Exists(id),
+            BlueprintsFolder => data.Blueprints.Exists(id),
             _ => false
         };
 
@@ -653,6 +713,8 @@ public static class DataArchive
             CharactersFolder when IsAllowedCardFile(fileName, "character.json") && !string.Equals(fileName, "character.json", StringComparison.OrdinalIgnoreCase) => data.Characters.FolderOf(id),
             PersonasFolder when IsAllowedCardFile(fileName, "persona.json") && !string.Equals(fileName, "persona.json", StringComparison.OrdinalIgnoreCase) => data.Personas.FolderOf(id),
             WorldsFolder when IsAllowedCardFile(fileName, "world.json") && !string.Equals(fileName, "world.json", StringComparison.OrdinalIgnoreCase) => data.Worlds.FolderOf(id),
+            ProfilesFolder when IsAllowedCardFile(fileName, "profile.json") && !string.Equals(fileName, "profile.json", StringComparison.OrdinalIgnoreCase) => data.Profiles.FolderOf(id),
+            BlueprintsFolder when IsAllowedCardFile(fileName, "blueprint.json") && !string.Equals(fileName, "blueprint.json", StringComparison.OrdinalIgnoreCase) => data.Blueprints.FolderOf(id),
             _ => null
         };
 
@@ -779,6 +841,14 @@ public static class DataArchive
                 _ = usedTags.Add(charImages[j].Id);
         }
 
+        foreach (var bpId in data.Blueprints.ListIds())
+        {
+            IReadOnlyList<GalleryImage> bpImages = GalleryPictures.ListBlueprint(data, bpId);
+
+            for (var j = 0; j < bpImages.Count; j++)
+                _ = usedTags.Add(bpImages[j].Id);
+        }
+
         SortedDictionary<string, string> merged = [with(StringComparer.Ordinal)];
 
         foreach ((var id, var tag) in incoming)
@@ -850,6 +920,49 @@ public static class DataArchive
             {
                 IReadOnlyDictionary<string, string> updatedTags = sanitized.Count == 0 ? FrozenDictionary<string, string>.Empty : sanitized;
                 await data.Characters.WriteAsync(stored.Id, character with { ImageTags = updatedTags }, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        DocumentListing<Blueprint> blueprints = await data.Blueprints.ListAsync(cancellationToken).ConfigureAwait(false);
+
+        for (var i = 0; i < blueprints.Items.Count; i++)
+        {
+            StoredDocument<Blueprint> stored = blueprints.Items[i];
+            Blueprint blueprint = stored.Document;
+
+            if (blueprint.ImageTags.Count == 0)
+                continue;
+
+            var bpFolder = GalleryPictures.BlueprintFolderOf(data, stored.Id);
+            IReadOnlyList<GalleryImage> bpImages = GalleryPictures.ListBlueprint(data, stored.Id);
+            HashSet<string> used = [with(StringComparer.Ordinal), .. globalReserved];
+
+            for (var j = 0; j < bpImages.Count; j++)
+                _ = used.Add(bpImages[j].Id);
+
+            SortedDictionary<string, string> sanitized = [with(StringComparer.Ordinal)];
+            var changed = false;
+
+            foreach ((var id, var tag) in blueprint.ImageTags)
+            {
+                if (Slug.IsValidId(id)
+                    && Slug.IsValidId(tag)
+                    && PictureFiles.Find(bpFolder, id) is not null
+                    && !globalReserved.Contains(tag)
+                    && (string.Equals(id, tag, StringComparison.Ordinal) || used.Add(tag)))
+                {
+                    sanitized[id] = tag;
+                }
+                else
+                {
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                IReadOnlyDictionary<string, string> updatedTags = sanitized.Count == 0 ? FrozenDictionary<string, string>.Empty : sanitized;
+                await data.Blueprints.WriteAsync(stored.Id, blueprint with { ImageTags = updatedTags }, cancellationToken).ConfigureAwait(false);
             }
         }
     }

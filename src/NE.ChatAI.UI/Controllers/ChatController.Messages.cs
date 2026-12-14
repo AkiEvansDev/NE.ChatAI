@@ -41,13 +41,22 @@ internal sealed partial class ChatController
             if (busy || _chat is null)
                 return;
 
-            MessageRole? role = _chat.Messages.FirstOrDefault(message => message.Id == messageId)?.Role
-                ?? (Messages.Held(messageId) is ChatMessageItem held ? held.Role : null);
+            MessageRole? role = IndexOf(messageId) is >= 0 and var at
+                ? _chat.Messages[at].Role
+                : (Messages.Held(messageId) is ChatMessageItem held ? held.Role : null);
 
-            if (role == MessageRole.Character && _character is not null && _chat.Character is string characterId)
+            if (role == MessageRole.Character)
             {
-                scope = TagScope.Character;
-                cardId = characterId;
+                if (_profileId is string liveProfileId)
+                {
+                    scope = TagScope.Profile;
+                    cardId = liveProfileId;
+                }
+                else if (_character is not null && _chat.Character is string characterId)
+                {
+                    scope = TagScope.Character;
+                    cardId = characterId;
+                }
             }
             else if (role == MessageRole.User && _persona is not null && _personaId is string personaId)
             {
@@ -76,8 +85,10 @@ internal sealed partial class ChatController
         {
             busy = _generating;
 
-            if (busy || _chat?.Messages.FirstOrDefault(message => message.Id == messageId) is not ChatMessage message)
+            if (busy || _chat is null || IndexOf(messageId) is not (>= 0 and var at))
                 return;
+
+            ChatMessage message = _chat.Messages[at];
 
             if (_editingId is string other && other != messageId)
                 Messages.Held(other)?.ShowEditor(null);
@@ -137,11 +148,13 @@ internal sealed partial class ChatController
             changed = ReferenceEquals(_chat, previous) ? null : _chat;
 
             if (asNew && changed is not null && at >= 0)
+            {
                 SyncTailAfter(messageId, previous.Messages, at + 1);
+                RefreshRealizedMessages();
+                RefreshRealizedRecords();
+            }
 
             RefreshVisuals();
-            RefreshRealizedMessages();
-            RefreshRealizedRecords();
             RefreshLoadedStatistics();
             ShowMessage(messageId);
             ShowLastActions();
@@ -208,8 +221,8 @@ internal sealed partial class ChatController
 
     private void ShowMessage(string messageId)
     {
-        if (_chat?.Messages.FirstOrDefault(message => message.Id == messageId) is ChatMessage message && Messages.Held(messageId) is ChatMessageItem item)
-            Show(item, message);
+        if (_chat is not null && IndexOf(messageId) is >= 0 and var at && Messages.Held(messageId) is ChatMessageItem item)
+            Show(item, _chat.Messages[at]);
 
         if (OpenChatId is string chatId && _chat is not null)
         {
@@ -322,21 +335,26 @@ internal sealed partial class ChatController
             }
 
             Chat preTurnChat = _chat;
+            var trimmedRecords = false;
 
             if (kind == ReplyKind.Remake)
             {
                 IReadOnlyList<ChatRecord> keptRecords = ChatRecords.DropInsertionsFrom(_chat.Messages, _chat.Records, at);
                 IReadOnlyList<ChatVisual> keptVisuals = ChatVisuals.DropFrom(_chat.Messages, _chat.Visuals, at);
+                trimmedRecords = !ReferenceEquals(keptRecords, _chat.Records);
 
-                if (!ReferenceEquals(keptRecords, _chat.Records) || !ReferenceEquals(keptVisuals, _chat.Visuals))
+                if (trimmedRecords || !ReferenceEquals(keptVisuals, _chat.Visuals))
                     _chat = _chat with { Records = keptRecords, Visuals = keptVisuals };
             }
 
-            job = BeginReply(profile, chatId, preTurnChat, kind, item, [.. _chat.Messages.Take(at)], kind == ReplyKind.Continuation ? message.Current.Text : null);
+            job = BeginReply(profile, chatId, preTurnChat, kind, item, [.. _chat.Messages.Take(at)], kind == ReplyKind.Continuation ? message.Current.Text : null, persistInitialChat: false);
             RefreshVisuals();
 
             if (at < _chat.Messages.Count - 1)
                 SyncTailAfter(messageId, _chat.Messages, at + 1, cutAtLive: true);
+
+            if (trimmedRecords)
+                RefreshRealizedRecords();
         }, cancellationToken).ConfigureAwait(false);
 
         if (busy)
@@ -412,26 +430,30 @@ internal sealed partial class ChatController
             if (busy || _chat is null)
                 return;
 
-            if (_chat.Messages.FirstOrDefault(message => message.Id == messageId) is not ChatMessage message)
+            var at = IndexOf(messageId);
+
+            if (at < 0)
                 return;
 
+            ChatMessage message = _chat.Messages[at];
             var index = message.Chosen + step;
 
             if (index < 0 || index >= message.Variants.Count)
                 return;
 
             Chat previous = _chat;
-            var at = IndexOf(messageId);
             var followed = _chat.Messages[^1].Id != messageId || message.Variants[index].Tail is not null;
 
             chatId = OpenChatId;
             _chat = changed = ChatEditing.Choose(_chat, messageId, index);
 
-            if (followed && at >= 0)
+            if (followed)
+            {
                 SyncTailAfter(messageId, previous.Messages, at + 1);
+                RefreshRealizedMessages();
+            }
 
             RefreshVisuals();
-            RefreshRealizedMessages();
             RefreshRealizedRecords();
             RefreshLoadedStatistics();
             ShowMessage(messageId);

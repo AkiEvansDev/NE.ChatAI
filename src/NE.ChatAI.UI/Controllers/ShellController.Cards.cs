@@ -117,6 +117,7 @@ internal abstract partial class ShellController
     public const string CharacterDialogKey = "chatai-character-dialog";
     public const string PersonaDialogKey = "chatai-persona-dialog";
     public const string WorldDialogKey = "chatai-world-dialog";
+    public const string ProfileDialogKey = "chatai-profile-dialog";
     public const string GalleryTagDialogKey = "chatai-gallery-tag";
 
     public const string GalleryReplaceAction = "replace";
@@ -133,6 +134,9 @@ internal abstract partial class ShellController
     /// <summary>The world field's entry for none: an id no document can have.</summary>
     public const string NoWorld = "none";
 
+    /// <summary>The blueprint field's entry for none: an id no document can have.</summary>
+    public const string NoBlueprint = "none";
+
     /// <summary>The character persona field's entry for inheriting <see cref="AppSettings.Persona"/>.</summary>
     public const string InheritedPersona = "default";
 
@@ -141,7 +145,9 @@ internal abstract partial class ShellController
     private string? _editingCardId;
     private string? _editingCardPersona;
     private string? _editingCardWorld;
+    private string? _editingCardBlueprint;
     private bool _taggingGlobalGallery;
+    private string? _taggingBlueprintId;
     private string? _taggingImageId;
 
     [RecursiveMember]
@@ -176,6 +182,14 @@ internal abstract partial class ShellController
     [RecursiveMember(false)]
     public RecursiveCollection<OptionItem> CardWorldOptions { get; } = [];
 
+    /// <summary>The blueprint constructor associated with the character or profile, by id; <see cref="NoBlueprint"/> for none.</summary>
+    [RecursiveMember]
+    public partial string CardBlueprintId { get; set; } = NoBlueprint;
+
+    /// <summary>Optional None, then every blueprint by name.</summary>
+    [RecursiveMember(false)]
+    public RecursiveCollection<OptionItem> CardBlueprintOptions { get; } = [];
+
     [RecursiveMember]
     public partial UIPhrase? CardTokens { get; set; }
 
@@ -190,9 +204,6 @@ internal abstract partial class ShellController
 
     [RecursiveMember]
     public partial string CharacterExampleMessages { get; set; } = string.Empty;
-
-    [RecursiveMember]
-    public partial string CharacterSystemPrompt { get; set; } = string.Empty;
 
     [RecursiveMember]
     public partial string CharacterPostHistoryInstructions { get; set; } = string.Empty;
@@ -234,6 +245,9 @@ internal abstract partial class ShellController
 
     protected UICommandResult AskCreateCardOf(string list)
     {
+        if (list == ProfilesList)
+            return OpenCreateProfileDialog();
+
         _creatingCardList = list;
         NewCardName = string.Empty;
         CreateCardTitle = new UIPhrase(list switch
@@ -267,6 +281,14 @@ internal abstract partial class ShellController
             var name = typed.Length > 0 ? typed : Context.Translate("chatai.persona.new-name") ?? string.Empty;
             cardId = await Data.Personas.CreateAsync(new Persona { Name = name }, cancellationToken).ConfigureAwait(false);
         }
+        else if (scope == TagScope.Profile)
+        {
+            (var blueprintId, Blueprint? blueprint) = await BlueprintEngine.ResolveBlueprintAsync(Data, preferredId: null, cancellationToken).ConfigureAwait(false);
+            Dictionary<string, BlueprintSelection> initial = BlueprintEngine.CreateDefaultSelections(blueprint);
+            var name = typed.Length > 0 ? typed : Context.Translate("chatai.profile.new-name") ?? string.Empty;
+            CompiledBlueprint compiled = BlueprintEngine.Compile(blueprint, name, initial);
+            cardId = await Data.Profiles.CreateAsync(new CharacterProfile { Name = name, Blueprint = blueprintId, Description = compiled.Text, Values = initial }, cancellationToken).ConfigureAwait(false);
+        }
         else
         {
             var name = typed.Length > 0 ? typed : Context.Translate("chatai.character.new-name") ?? string.Empty;
@@ -287,6 +309,7 @@ internal abstract partial class ShellController
         {
             PersonasList => TagScope.Persona,
             WorldsList => TagScope.World,
+            ProfilesList => TagScope.Profile,
             _ => TagScope.Character
         };
 
@@ -323,6 +346,17 @@ internal abstract partial class ShellController
                 ShowWorldCard(world);
                 break;
 
+            case TagScope.Profile:
+                if (await Data.Profiles.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not CharacterProfile loadedProfile)
+                    return null;
+
+                baseCard = loadedProfile;
+                avatar = Pictures.ProfileAvatarOf(cardId);
+                _editingCardPersona = loadedProfile.Persona;
+                _editingCardBlueprint = loadedProfile.Blueprint ?? FindKnownBlueprint(null).Id;
+                ShowCardPersonas(loadedProfile.Persona);
+                break;
+
             case TagScope.Character:
             default:
                 if (await Data.Characters.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not Character character)
@@ -337,16 +371,23 @@ internal abstract partial class ShellController
 
         _editingCardScope = scope;
         _editingCardId = cardId;
-        if (scope != TagScope.Character)
+        if (scope is not (TagScope.Character or TagScope.Profile))
             _editingCardPersona = null;
+        if (scope != TagScope.Profile)
+            _editingCardBlueprint = null;
         _editingCardWorld = baseCard.World;
         CardName = baseCard.Name;
         CardAvatar.Show(avatar);
         CardTags = baseCard.Tags;
         CardDescription = baseCard.Description.TrimEnd('\r', '\n');
         ShowCardWorlds(baseCard.World);
+        if (scope == TagScope.Profile)
+            ShowCardBlueprints(_editingCardBlueprint, includeNone: false);
         RefreshCardTokens();
         await ShowTagsAsync(cancellationToken).ConfigureAwait(false);
+
+        if (baseCard is CharacterProfile profileCard)
+            ShowProfileCard(profileCard);
 
         return DialogKeyOf(scope);
     }
@@ -393,12 +434,29 @@ internal abstract partial class ShellController
         }
 
         CharacterExampleMessages = card.ExampleMessages.TrimEnd('\r', '\n');
-        CharacterSystemPrompt = card.SystemPrompt?.TrimEnd('\r', '\n') ?? string.Empty;
         CharacterPostHistoryInstructions = card.PostHistoryInstructions?.TrimEnd('\r', '\n') ?? string.Empty;
         CharacterAuthorsNote = card.AuthorsNote?.TrimEnd('\r', '\n') ?? string.Empty;
         CharacterBackground.Show(Pictures.CharacterBackgroundOf(cardId));
         ShowCardPersonas(card.Persona);
         ShowCharacterGallery(cardId, card.ImageTags);
+    }
+
+    private void ShowCardBlueprints(string? blueprintId, bool includeNone)
+    {
+        CardBlueprintOptions.Clear();
+
+        if (includeNone)
+            CardBlueprintOptions.Add(new OptionItem { Id = NoBlueprint, Title = "chatai.card.world.none" });
+
+        foreach (StoredDocument<Blueprint> stored in KnownBlueprints.OrderBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase))
+            CardBlueprintOptions.Add(new OptionItem { Id = stored.Id, Title = stored.Document.Name, IsContent = true });
+
+        if (blueprintId is not null && KnownBlueprints.Any(stored => stored.Id == blueprintId))
+            CardBlueprintId = blueprintId;
+        else if (!includeNone && KnownBlueprints.Count > 0)
+            CardBlueprintId = CardBlueprintOptions[0].Id;
+        else
+            CardBlueprintId = NoBlueprint;
     }
 
     private void ShowCardPersonas(string? persona)
@@ -476,11 +534,11 @@ internal abstract partial class ShellController
                 + WorldArticles
                     .Where(static article => article.Enabled)
                     .Sum(static article => ApproximateTokenCounter.Estimate(article.Text)),
+            TagScope.Profile => ApproximateTokenCounter.Estimate(ProfilePreview),
             _ => ApproximateTokenCounter.Estimate(CardDescription)
                 + ApproximateTokenCounter.Estimate(CharacterPersonality)
                 + ApproximateTokenCounter.Estimate(CharacterScenario)
                 + ApproximateTokenCounter.Estimate(CharacterExampleMessages)
-                + ApproximateTokenCounter.Estimate(CharacterSystemPrompt)
                 + ApproximateTokenCounter.Estimate(CharacterPostHistoryInstructions)
                 + ApproximateTokenCounter.Estimate(CharacterAuthorsNote)
                 + (CharacterGreetings.Count > 0 ? ApproximateTokenCounter.Estimate(CharacterGreetings[0].Text) : 0)
@@ -494,6 +552,7 @@ internal abstract partial class ShellController
         {
             TagScope.Persona => PersonaDialogKey,
             TagScope.World => WorldDialogKey,
+            TagScope.Profile => ProfileDialogKey,
             _ => CharacterDialogKey
         };
 
@@ -517,12 +576,17 @@ internal abstract partial class ShellController
             ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
             : UICommandResult.Ok();
 
-    /// <summary>Opens the panel character's editor dialog.</summary>
+    /// <summary>Opens the panel character's or profile's editor dialog.</summary>
     [UICommand]
     public async Task<UICommandResult> EditCharacterAsync(CancellationToken cancellationToken)
-        => _panelCharacterId is string characterId && await OpenCardEditorAsync(TagScope.Character, characterId, cancellationToken).ConfigureAwait(false) is string dialogKey
+    {
+        if (_panelProfileId is string profileId && await OpenCardEditorAsync(TagScope.Profile, profileId, cancellationToken).ConfigureAwait(false) is string profileDialog)
+            return UICommandResult.Ok([new OpenDialogEffect(profileDialog)]);
+
+        return _panelCharacterId is string characterId && await OpenCardEditorAsync(TagScope.Character, characterId, cancellationToken).ConfigureAwait(false) is string dialogKey
             ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
             : UICommandResult.Ok();
+    }
 
     /// <summary>Keeps the card's name, description, world and kind-specific fields; updates the lists and the open chat at once.</summary>
     [UICommand]
@@ -569,6 +633,33 @@ internal abstract partial class ShellController
                 RefreshWorldArticles();
                 break;
 
+            case TagScope.Profile:
+                if (await Data.Profiles.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not CharacterProfile profile)
+                    return;
+
+                _editingCardPersona = CardPersonaId == InheritedPersona ? null : CardPersonaId;
+                _editingCardBlueprint = CardBlueprintId == NoBlueprint || string.IsNullOrWhiteSpace(CardBlueprintId) ? profile.Blueprint : CardBlueprintId;
+                CaptureSelectionsFromRows();
+                var profileName = ResolveEditableCardName(name, profile.Name, allowRename: !Activity.IsProfileGenerating(cardId) && (!IsGenerating || cardId != ActiveProfileId));
+                Dictionary<string, BlueprintSelection> profileValues = CloneSelections(_profileSelections);
+                RebuildProfileFields(profileName);
+                var newProfileId = await DocumentRenames.SaveProfileAsync(Data, cardId, profile with { Name = profileName, Blueprint = _editingCardBlueprint, Persona = _editingCardPersona, World = _editingCardWorld, Description = ProfilePreview, Values = profileValues }, cancellationToken).ConfigureAwait(false);
+
+                if (!string.Equals(newProfileId, cardId, StringComparison.Ordinal))
+                {
+                    _editingCardId = newProfileId;
+
+                    if (string.Equals(_panelProfileId, cardId, StringComparison.Ordinal))
+                        _panelProfileId = newProfileId;
+
+                    if (string.Equals(ActiveProfileId, cardId, StringComparison.Ordinal))
+                        ActiveProfileId = newProfileId;
+
+                    CardAvatar.Show(Pictures.ProfileAvatarOf(newProfileId));
+                }
+
+                break;
+
             case TagScope.Character:
             default:
                 if (await Data.Characters.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not Character character)
@@ -576,7 +667,7 @@ internal abstract partial class ShellController
 
                 _editingCardPersona = CardPersonaId == InheritedPersona ? null : CardPersonaId;
                 var characterName = ResolveEditableCardName(name, character.Name, allowRename: !Activity.IsCharacterGenerating(cardId) && (!IsGenerating || cardId != OpenCharacterId));
-                Character updatedCharacter = ApplyCharacterFields(character with { Name = characterName, Description = description, Persona = _editingCardPersona, World = _editingCardWorld });
+                Character updatedCharacter = ApplyCharacterFields(character with { Name = characterName, Description = description, Persona = _editingCardPersona, World = _editingCardWorld, LegacyBlueprint = null, LegacyUseBlueprint = false });
                 var newCharacterId = await DocumentRenames.SaveCharacterAsync(Data, cardId, updatedCharacter, cancellationToken).ConfigureAwait(false);
 
                 if (!string.Equals(newCharacterId, cardId, StringComparison.Ordinal))
@@ -653,7 +744,6 @@ internal abstract partial class ShellController
                     .Select(static greeting => greeting.Text.TrimEnd('\r', '\n'))
             ],
             ExampleMessages = CharacterExampleMessages.TrimEnd('\r', '\n'),
-            SystemPrompt = string.IsNullOrWhiteSpace(CharacterSystemPrompt) ? null : CharacterSystemPrompt.TrimEnd('\r', '\n'),
             PostHistoryInstructions = string.IsNullOrWhiteSpace(CharacterPostHistoryInstructions) ? null : CharacterPostHistoryInstructions.TrimEnd('\r', '\n'),
             AuthorsNote = string.IsNullOrWhiteSpace(CharacterAuthorsNote) ? null : CharacterAuthorsNote.TrimEnd('\r', '\n')
         };
@@ -678,6 +768,11 @@ internal abstract partial class ShellController
             case TagScope.World:
                 await CardPictures.WriteAsync(Data.Worlds, id, CardPictures.Avatar, content, contentType, cancellationToken).ConfigureAwait(false);
                 CardAvatar.Show(Pictures.WorldAvatarOf(id));
+                break;
+
+            case TagScope.Profile:
+                await CardPictures.WriteAsync(Data.Profiles, id, CardPictures.Avatar, content, contentType, cancellationToken).ConfigureAwait(false);
+                CardAvatar.Show(Pictures.ProfileAvatarOf(id));
                 break;
 
             case TagScope.Character:
@@ -793,13 +888,24 @@ internal abstract partial class ShellController
     protected UICommandResult OpenGalleryTagDialog(bool isGlobal, string imageId, string? currentTag)
     {
         _taggingGlobalGallery = isGlobal;
+        _taggingBlueprintId = null;
         _taggingImageId = imageId;
         GalleryTagInput = currentTag ?? string.Empty;
 
         return UICommandResult.Ok([new OpenDialogEffect(GalleryTagDialogKey)]);
     }
 
-    /// <summary>Saves or clears the alias tag edited in the gallery tag dialog, validating uniqueness across the character and global galleries.</summary>
+    protected UICommandResult OpenBlueprintGalleryTagDialog(string blueprintId, string imageId, string? currentTag)
+    {
+        _taggingGlobalGallery = false;
+        _taggingBlueprintId = blueprintId;
+        _taggingImageId = imageId;
+        GalleryTagInput = currentTag ?? string.Empty;
+
+        return UICommandResult.Ok([new OpenDialogEffect(GalleryTagDialogKey)]);
+    }
+
+    /// <summary>Saves or clears the alias tag edited in the gallery tag dialog, validating uniqueness across every gallery scope.</summary>
     [UICommand]
     public async Task<UICommandResult> SaveGalleryTagAsync(CancellationToken cancellationToken)
     {
@@ -825,6 +931,24 @@ internal abstract partial class ShellController
             return UICommandResult.Ok([new CloseDialogEffect(GalleryTagDialogKey)]);
         }
 
+        if (_taggingBlueprintId is string blueprintId)
+        {
+            GalleryTagResult bpResult = await GalleryPictures.SetBlueprintTagAsync(Data, blueprintId, imageId, GalleryTagInput, cancellationToken).ConfigureAwait(false);
+
+            if (bpResult.Conflict)
+                return Notify("chatai.gallery.tag.exists", UIColorStyle.Warning);
+
+            if (bpResult.Invalid)
+                return Notify("chatai.gallery.tag.invalid", UIColorStyle.Warning);
+
+            _taggingBlueprintId = null;
+            _taggingImageId = null;
+            await OnBlueprintGalleryChangedAsync(blueprintId, cancellationToken).ConfigureAwait(false);
+            await OnCardChangedAsync(cancellationToken).ConfigureAwait(false);
+
+            return UICommandResult.Ok([new CloseDialogEffect(GalleryTagDialogKey)]);
+        }
+
         if (_editingCardId is not string cardId || _editingCardScope != TagScope.Character)
             return UICommandResult.Ok([new CloseDialogEffect(GalleryTagDialogKey)]);
 
@@ -844,6 +968,9 @@ internal abstract partial class ShellController
     }
 
     protected virtual Task OnGlobalGalleryChangedAsync(CancellationToken cancellationToken)
+        => Task.CompletedTask;
+
+    protected virtual Task OnBlueprintGalleryChangedAsync(string blueprintId, CancellationToken cancellationToken)
         => Task.CompletedTask;
 
     [UICommand]
@@ -938,6 +1065,21 @@ internal abstract partial class ShellController
 
                 copyId = await Data.Worlds.CreateAsync(world with { Name = copyFormat.Replace("{name}", world.Name, StringComparison.Ordinal) }, cancellationToken).ConfigureAwait(false);
                 CardPictures.Copy(Data.Worlds, sourceId, copyId);
+                break;
+
+            case TagScope.Profile:
+                if (await Data.Profiles.ReadAsync(sourceId, cancellationToken).ConfigureAwait(false) is not CharacterProfile sourceProfile)
+                    return UICommandResult.Ok();
+
+                var copyProfileName = copyFormat.Replace("{name}", sourceProfile.Name, StringComparison.Ordinal);
+                (_, Blueprint copyBlueprint) = FindKnownBlueprint(sourceProfile.Blueprint);
+                CompiledBlueprint compiledCopy = BlueprintEngine.Compile(copyBlueprint, copyProfileName, sourceProfile.Values);
+                copyId = await Data.Profiles.CreateAsync(sourceProfile with { Name = copyProfileName, Description = compiledCopy.Text }, cancellationToken).ConfigureAwait(false);
+                CardPictures.Copy(Data.Profiles, sourceId, copyId);
+
+                if (_panelProfileId == sourceId)
+                    _panelProfileId = copyId;
+
                 break;
 
             case TagScope.Character:

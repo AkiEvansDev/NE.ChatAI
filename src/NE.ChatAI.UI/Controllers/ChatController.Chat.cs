@@ -28,6 +28,7 @@ internal sealed partial class ChatController
     public const string StageAction = "stage";
     public const string NoteAction = "note";
     public const string PersonaAction = "persona";
+    public const string ProfileAction = "profile";
     private const string PersonaPrefix = "persona:";
 
     [RecursiveMember]
@@ -65,9 +66,21 @@ internal sealed partial class ChatController
     private void ApplyChatLists(List<StoredDocument<Scenario>> orderedScenarios)
     {
         ShowPersonas();
+        RefreshProfileExtra();
         _knownScenarios = orderedScenarios;
         RebuildScenarioMenu();
         RefreshRealizedRecords();
+    }
+
+    private bool HasActiveChatProfile()
+        => _chat is not null && _profileId is not null;
+
+    private void RefreshProfileExtra()
+    {
+        MenuItem entry = ExtraOf(ProfileAction);
+        var hasProfile = HasActiveChatProfile();
+        entry.Value = hasProfile ? UIPhrase.Text(CharacterName) : null;
+        entry.Enabled = !_generating && hasProfile;
     }
 
     private void ShowPersonas()
@@ -113,6 +126,9 @@ internal sealed partial class ChatController
 
         if (action == NoteAction)
             return await OpenChatNoteAsync(cancellationToken).ConfigureAwait(false);
+
+        if (action == ProfileAction)
+            return await OpenChatProfileAsync(cancellationToken).ConfigureAwait(false);
 
         if (action.StartsWith(PersonaPrefix, StringComparison.Ordinal))
             return await ChoosePersonaAsync(action[PersonaPrefix.Length..], cancellationToken).ConfigureAwait(false);
@@ -229,13 +245,34 @@ internal sealed partial class ChatController
             ChatNote = (_chat?.AuthorsNote ?? string.Empty).TrimEnd('\r', '\n');
             ChatBackground.Show(Pictures.ChatBackgroundOf(OpenChatId));
             ChatBackgroundPreviewAuthor = CharacterName;
-            ChatBackgroundPreviewAvatar = Pictures.CharacterAvatarOf(_chat?.Character);
+            ChatBackgroundPreviewAvatar = ActiveCharacterAvatar();
         }, cancellationToken).ConfigureAwait(false);
 
         if (busy)
             return Notify("chatai.chat.busy", UIColorStyle.Info);
 
         return open ? UICommandResult.Ok([new OpenDialogEffect(NoteDialogKey)]) : UICommandResult.Ok();
+    }
+
+    private async Task<UICommandResult> OpenChatProfileAsync(CancellationToken cancellationToken)
+    {
+        string? liveProfileId = null;
+        var busy = false;
+
+        await Context.Runtime.InvokeAsync(() =>
+        {
+            busy = _generating;
+
+            if (!busy && _chat is not null)
+                liveProfileId = _profileId;
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (busy)
+            return Notify("chatai.chat.busy", UIColorStyle.Info);
+
+        return liveProfileId is not null && await OpenCardEditorAsync(TagScope.Profile, liveProfileId, cancellationToken).ConfigureAwait(false) is string dialogKey
+            ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
+            : UICommandResult.Ok();
     }
 
     private async Task<UICommandResult> ChoosePersonaAsync(string personaId, CancellationToken cancellationToken)

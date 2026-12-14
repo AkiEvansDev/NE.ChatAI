@@ -8,7 +8,11 @@ namespace NE.ChatAI.Characters;
 /// <summary>What a character, a persona and a world share: a name, tags, the card's words, an author's note and the world it is played in.</summary>
 public abstract record Card : NamedDocument
 {
-    public IReadOnlyList<string> Tags { get; init; } = [];
+    public IReadOnlyList<string> Tags
+    {
+        get;
+        init => field = value ?? [];
+    } = [];
 
     public string Description { get; init; } = string.Empty;
 
@@ -38,10 +42,6 @@ public sealed record Character : Card
     [JsonPropertyOrder(1)]
     public IReadOnlyList<string> FirstMessages { get; init; } = [];
 
-    /// <summary>The card's own system prompt, in place of the preset's; <c>{{original}}</c> in it is the preset's.</summary>
-    [JsonPropertyOrder(1)]
-    public string? SystemPrompt { get; init; }
-
     /// <summary>Instructions put after the history, just before the reply.</summary>
     [JsonPropertyOrder(1)]
     public string? PostHistoryInstructions { get; init; }
@@ -49,6 +49,18 @@ public sealed record Character : Card
     /// <summary>Alias tags assigned to the character's gallery images (<c>imageId -&gt; tag</c>).</summary>
     [JsonPropertyOrder(1)]
     public IReadOnlyDictionary<string, string> ImageTags { get; init; } = FrozenDictionary<string, string>.Empty;
+
+    /// <summary>Legacy <c>blueprint</c> link migrated into <see cref="DataFolder.Blueprints"/>.</summary>
+    [JsonPropertyOrder(1)]
+    [JsonPropertyName("blueprint")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LegacyBlueprint { get; init; }
+
+    /// <summary>Legacy boolean <c>useBlueprint</c> flag migrated into <see cref="DataFolder.Blueprints"/>.</summary>
+    [JsonPropertyOrder(1)]
+    [JsonPropertyName("useBlueprint")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LegacyUseBlueprint { get; init; }
 }
 
 /// <summary>The reader's side of a chat: the same card, without what only a played character has.</summary>

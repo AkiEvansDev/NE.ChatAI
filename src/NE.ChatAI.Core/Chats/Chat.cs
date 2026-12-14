@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using NE.ChatAI.Characters;
 using NE.ChatAI.Samplers;
 using NE.ChatAI.Storage;
 
@@ -161,6 +162,10 @@ public sealed record ChatRecord
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool OneTurn { get; init; }
 
+    /// <summary>Whether this record clears <see cref="Tag"/> from its anchor message onward without projecting text or rendering a feed block.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Cleared { get; init; }
+
     /// <summary>Whether a covered message was edited or deleted since; a stale record is shown as stale and left out of the prompt until remade or edited.</summary>
     public bool Stale { get; init; }
 }
@@ -205,6 +210,15 @@ public sealed record Chat : NamedDocument
     public string? Character { get; init; }
 
     public string? Persona { get; init; }
+
+    /// <summary>Linked <see cref="CharacterProfile"/> id when started from a blueprint profile on the Profiles tab.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Profile { get; init; }
+
+    /// <summary>Legacy inline profile snapshot migrated on startup into <see cref="Profile"/>.</summary>
+    [JsonPropertyName("profileSnapshot")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LegacyChatProfileSnapshot? LegacyProfileSnapshot { get; init; }
 
     /// <summary>Creation timestamp used to sort a greeting-less chat before its first message is sent.</summary>
     public DateTimeOffset? Created { get; init; }

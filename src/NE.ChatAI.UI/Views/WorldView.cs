@@ -53,7 +53,7 @@ internal static class WorldView
     private static StackPanelComponent CreateArticles()
         => UILayout.Stack(10,
             new TextInputComponent(ArticleSearchId)
-                .SetSearch("chatai.world.article.search")
+                .SetSearch()
                 .SetDebounceMilliseconds(200)
                 .BindVisibility<ShellController>(static x => x.WorldArticleSearchVisibility),
             new ItemsViewComponent(ArticlesId)

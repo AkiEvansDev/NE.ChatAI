@@ -9,7 +9,13 @@ namespace NE.ChatAI.Settings;
 public sealed record AppSettings : Document
 {
     /// <summary>How far a background picture is dimmed toward the theme's ground when the settings name no value yet.</summary>
-    public const double DefaultBackgroundDim = 0.7;
+    public const double DefaultBackgroundDim = 0.4;
+
+    /// <summary>How far a background picture is blurred in CSS pixels when the settings name no value yet.</summary>
+    public const double DefaultBackgroundBlur = 8;
+
+    /// <summary>Upper bound for <see cref="BackgroundBlur"/> in CSS pixels.</summary>
+    public const double MaxBackgroundBlur = 32;
 
     /// <summary>The connection a chat is generated with unless the chat says otherwise.</summary>
     public string? Connection { get; init; }
@@ -25,16 +31,16 @@ public sealed record AppSettings : Document
     /// <summary>The chat the home page opens when its address names none.</summary>
     public string? LastChat { get; init; }
 
-    /// <summary>Whether the central chat column stands on a subtle semi-transparent backdrop over the background picture.</summary>
-    public bool MessageBackground { get; init; }
-
     /// <summary>How far the picture behind the chat is dimmed toward the theme's ground, from 0 (none) to 1 (solid theme ground).</summary>
     public double BackgroundDim { get; init; } = DefaultBackgroundDim;
+
+    /// <summary>How far the picture behind the chat is blurred in CSS pixels, from 0 (sharp) to <see cref="MaxBackgroundBlur"/>.</summary>
+    public double BackgroundBlur { get; init; } = DefaultBackgroundBlur;
 
     /// <summary>The PIN's hash when one is set; none, and every browser on the network gets in.</summary>
     public string? PinHash { get; init; }
 
-    /// <summary>The tags a character is given, each with the colour its badge is drawn in.</summary>
+    /// <summary>The tags a character or profile is given, each with the colour its badge is drawn in.</summary>
     public IReadOnlyList<TagStyle> Tags { get; init; } = [];
 
     /// <summary>The tags a persona is given, each with the colour its badge is drawn in.</summary>

@@ -38,6 +38,11 @@ internal static class AppIcons
     public const string Lock = MaterialIcons.Key;
     public const string Schema = MaterialIcons.Schema;
     public const string Worlds = MaterialIcons.Public;
+    public const string Blueprint = MaterialIcons.Architecture;
+    public const string Profile = MaterialIcons.Badge;
+    public const string Randomize = MaterialIcons.Casino;
+    public const string MoveUp = MaterialIcons.ArrowUpward;
+    public const string MoveDown = MaterialIcons.ArrowDownward;
 
     public static string Outline(string icon)
         => MaterialIcons.Outlined(icon);

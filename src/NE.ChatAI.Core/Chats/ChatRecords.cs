@@ -59,7 +59,7 @@ public static class ChatRecords
         {
             ChatRecord record = effectiveRecords[i];
 
-            if (record.Stale)
+            if (record.Stale || record.Cleared)
                 continue;
 
             if (record.Tag is string tag && latestByTag is not null && latestByTag.TryGetValue(tag, out (int Anchor, int Span, int RecordIndex) latest) && latest.RecordIndex != i)
@@ -326,7 +326,7 @@ public static class ChatRecords
         ArgumentNullException.ThrowIfNull(records);
         ArgumentNullException.ThrowIfNull(indexById);
 
-        if (!TryResolveActiveAnchor(record, indexById, messages, out var ownAnchor, out var ownSpan))
+        if (record.Cleared || !TryResolveActiveAnchor(record, indexById, messages, out var ownAnchor, out var ownSpan))
             return null;
 
         var anchorId = messages[ownAnchor].Id;
@@ -400,7 +400,7 @@ public static class ChatRecords
             }
         }
 
-        return best;
+        return best is { Cleared: true } ? null : best;
     }
 
     /// <summary>Counts how many player-submitted turns (<see cref="MessageRole.User"/> or standalone <see cref="MessageRole.System"/> scene turns) stand along <paramref name="messages"/>.</summary>
@@ -517,7 +517,7 @@ public static class ChatRecords
             }
         }
 
-        return best;
+        return best is { Cleared: true } ? null : best;
     }
 
     /// <summary>Commits <paramref name="written"/> records and <paramref name="generations"/> onto <paramref name="chat"/>, keeping the current and one previous active-branch record per tag.</summary>

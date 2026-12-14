@@ -45,7 +45,6 @@ internal static class CharacterView
                         UILayout.Stack(12,
                             PictureFields.Background<ShellController>("chatai.character.background", "chatai.character.background.hint", static x => x.CharacterBackground, nameof(ShellController.SaveCharacterBackgroundAsync), nameof(ShellController.RemoveCharacterBackgroundAsync), static x => x.CardName, static x => x.CardAvatar.Value),
                             CardEditor.Area<ShellController>("chatai.character.authors-note", static x => x.CharacterAuthorsNote, 4, hint: "chatai.character.authors-note.hint"),
-                            CardEditor.Area<ShellController>("chatai.character.system-prompt", static x => x.CharacterSystemPrompt, 8, hint: "chatai.character.system-prompt.hint"),
                             CardEditor.Area<ShellController>("chatai.character.post-history", static x => x.CharacterPostHistoryInstructions, 8, hint: "chatai.character.post-history.hint")
                         )
                     )

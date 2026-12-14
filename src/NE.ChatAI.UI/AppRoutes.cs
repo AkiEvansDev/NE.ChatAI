@@ -13,6 +13,9 @@ internal static class AppRoutes
     /// <summary>The node-sheet editor for auxiliary scenarios.</summary>
     public const string Scenarios = "/scenarios";
 
+    /// <summary>The character-constructor schema editor.</summary>
+    public const string Blueprint = "/blueprint";
+
     /// <summary>Installed scenario plugins and updates from GitHub releases.</summary>
     public const string Plugins = "/plugins";
 
@@ -28,7 +31,7 @@ internal static class AppRoutes
     /// <summary>Which tab the settings page shows.</summary>
     public const string TabParameter = "tab";
 
-    /// <summary>Which scenario the scenarios page shows.</summary>
+    /// <summary>Which scenario or blueprint the page shows.</summary>
     public const string CardParameter = "id";
 
     public static string ChatOf(string chatId)
@@ -36,4 +39,7 @@ internal static class AppRoutes
 
     public static string ScenarioOf(string scenarioId)
         => $"{Scenarios}?{CardParameter}={Uri.EscapeDataString(scenarioId)}";
+
+    public static string BlueprintOf(string blueprintId)
+        => $"{Blueprint}?{CardParameter}={Uri.EscapeDataString(blueprintId)}";
 }

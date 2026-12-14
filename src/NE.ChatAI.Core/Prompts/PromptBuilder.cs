@@ -33,6 +33,9 @@ public sealed record PromptSpec
     /// <summary>The reader's name, <c>{{user}}</c>; falls back to <see cref="Persona"/> when empty.</summary>
     public string UserName { get; init; } = string.Empty;
 
+    /// <summary>Additional macro values (<c>{{card}}</c>, <c>{{blueprint}}</c>, category keys) merged beneath <c>{{char}}</c> and <c>{{user}}</c>.</summary>
+    public IReadOnlyDictionary<string, string>? ExtraMacros { get; init; }
+
     /// <summary>The articles of the world the chat is played in (<see cref="WorldInfo"/>).</summary>
     public IReadOnlyList<WorldArticle> Lore { get; init; } = [];
 
@@ -116,7 +119,7 @@ public static class PromptBuilder
         var characterName = spec.CharacterName.Length > 0 ? spec.CharacterName : spec.Character?.Name ?? string.Empty;
         var userName = spec.UserName.Length > 0 ? spec.UserName : spec.Persona?.Name ?? string.Empty;
         var replySpeaker = spec.ReplySpeaker ?? characterName;
-        Dictionary<string, string> names = new(StringComparer.OrdinalIgnoreCase) { ["char"] = characterName, ["user"] = userName };
+        Dictionary<string, string> names = BuildNames(characterName, userName, spec.ExtraMacros);
         var separator = RenderMultiline(spec.Prompt.ExampleSeparator, names);
         Dictionary<string, string> values = Values(spec, names, separator);
         Dictionary<string, StringBuilder> contributions = [with(StringComparer.Ordinal)];
@@ -199,14 +202,32 @@ public static class PromptBuilder
         return new BuiltPrompt(text, turns, blocks, total, kept.Count, spec.History.Count - kept.Count, counter.Kind);
     }
 
+    private static Dictionary<string, string> BuildNames(string characterName, string userName, IReadOnlyDictionary<string, string>? extraMacros)
+    {
+        Dictionary<string, string> names = [with(StringComparer.OrdinalIgnoreCase)];
+
+        if (extraMacros is not null)
+        {
+            foreach (KeyValuePair<string, string> pair in extraMacros)
+            {
+                if (!BlockOfMacro.ContainsKey(pair.Key) && !string.Equals(pair.Key, "original", StringComparison.OrdinalIgnoreCase))
+                    names[pair.Key] = pair.Value;
+            }
+        }
+
+        names["char"] = characterName;
+        names["user"] = userName;
+
+        return names;
+    }
+
     private static string RenderMultiline(string template, IReadOnlyDictionary<string, string> names)
         => Macros.Render(template, names).Replace("\r\n", "\n", StringComparison.Ordinal);
 
     private static Dictionary<string, string> Values(PromptSpec spec, Dictionary<string, string> names, string separator)
     {
         Character? character = spec.Character;
-        var presetSystem = Macros.Render(spec.SystemPrompt, names).TrimEnd('\r', '\n');
-        var system = (character?.SystemPrompt is { Length: > 0 } own ? Macros.Render(own, new Dictionary<string, string>(names, StringComparer.OrdinalIgnoreCase) { ["original"] = presetSystem }) : presetSystem).TrimEnd('\r', '\n');
+        var system = Macros.Render(spec.SystemPrompt, names).TrimEnd('\r', '\n');
         var before = LoreText(spec, LorePosition.BeforeStory, names);
         var after = LoreText(spec, LorePosition.AfterStory, names);
         var examplesRaw = Macros.Render(character?.ExampleMessages ?? string.Empty, names).Trim();

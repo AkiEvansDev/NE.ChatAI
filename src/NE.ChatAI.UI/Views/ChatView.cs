@@ -37,6 +37,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
             .SetBackgroundImageFit(UIImageFit.Cover)
             .BindBackgroundImage<ChatController>(static x => x.Background)
             .BindBackgroundImageDim<ChatController>(static x => x.BackgroundDim)
+            .BindBackgroundImageBlur<ChatController>(static x => x.BackgroundBlur)
             .SetPadding(UIResponsive<UIThickness>.Create(UIThickness.Uniform(0)))
             .SetBorderThickness(UIThickness.Uniform(0))
             .SetBorderRadius(UICornerRadius.Uniform(0))
@@ -98,7 +99,6 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
 
     private static ContainerComponent CreateChatColumn()
         => new ContainerComponent()
-            .BindBackground<ChatController>(static x => x.MessageBackground)
             .BindPlacement<ChatController>(static x => x.ChatPlacement)
             .SetRow(1, UIGridUnit.Star())
             .AddRow(UIGridUnit.Auto())
@@ -124,6 +124,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
         => new ItemsViewComponent(ChatController.FeedId)
             .BindSource<ChatController>(static x => x.Messages)
             .SetWindowSize(ChatController.WindowSize)
+            .SetMaxWindowSize(ChatController.MaxWindowSize)
             .SetLoadingLook(UIItemsLoadingLook.Indicator)
             .AnchorToEnd()
             .SetSpacing(12)
@@ -191,7 +192,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .BindTitle<ChatMessageItem>(static x => x.Author, UIBindingScope.Relative)
                     .AsSubtitle(),
                 HeaderButton(UIIconButtons.Edit(), static x => x.ToolsVisibility, nameof(ChatController.EditAsync))
-                    .BindEnabled<ChatMessageItem>(static x => x.ToolsEnabled, UIBindingScope.Relative),
+                    .BindEnabled<ChatController>(static x => x.MessageToolsEnabled),
                 CreateMessageMenu(),
                 HeaderButton(UIIconButtons.Done(), static x => x.EditorVisibility, nameof(ChatController.SaveEditAsync)),
                 HeaderButton(UIIconButtons.Cancel(), static x => x.EditorVisibility, nameof(ChatController.CancelEditAsync))
@@ -208,7 +209,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
         => UIIconButtons.More()
             .SetSize(UISize.Small)
             .BindItems<ChatMessageItem>(static x => x.Actions, UIBindingScope.Relative)
-            .BindEnabled<ChatMessageItem>(static x => x.ToolsEnabled, UIBindingScope.Relative)
+            .BindEnabled<ChatController>(static x => x.MessageToolsEnabled)
             .BindVisibility<ChatMessageItem>(static x => x.ToolsVisibility, UIBindingScope.Relative)
             .OnItemClick(nameof(ChatController.MessageActionAsync), UIAction.ArgCurrentItemKey("action"), UIAction.ArgParent<ChatMessageItem>("messageId", static x => x.Id));
 
@@ -291,7 +292,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                         )
                         .SetVerticalAlignment(UIAlignment.Start)
                         .SetMargin(UIThickness.All(8, 0, 0, 0))
-                        .BindVisibility<ChatRecordItem>(static x => x.ActionsVisibility, UIBindingScope.Relative)
+                        .BindVisibility<ChatController>(static x => x.RecordActionsVisibility)
                         .SetPlacement(24, 1, 1, 1)
                     )
                 )

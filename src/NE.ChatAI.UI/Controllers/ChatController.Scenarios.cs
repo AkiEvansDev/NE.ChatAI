@@ -39,9 +39,6 @@ internal sealed partial class ChatRecordItem : RecursiveObservable, IBindableIte
     [RecursiveMember]
     public partial UIVisibility ToolsVisibility { get; set; } = UIVisibility.Visible;
 
-    [RecursiveMember]
-    public partial UIVisibility ActionsVisibility { get; set; } = UIVisibility.Visible;
-
     public void ShowEditor(string? draft)
     {
         EditDraft = draft ?? string.Empty;
@@ -340,15 +337,13 @@ internal sealed partial class ChatController
         for (var i = 0; i < desired.Count; i++)
         {
             (var id, UIPhrase title, var text, var streaming) = desired[i];
-            var hideActions = streaming || _generating;
 
             if (item.Records.TryGet(id, out ChatRecordItem? existing))
             {
                 existing.Title = title;
                 existing.Text = text;
-                existing.ActionsVisibility = hideActions ? UIVisibility.Collapsed : UIVisibility.Visible;
 
-                if (hideActions)
+                if (streaming)
                 {
                     existing.ToolsVisibility = UIVisibility.Collapsed;
                     existing.EditorVisibility = UIVisibility.Collapsed;
@@ -371,8 +366,7 @@ internal sealed partial class ChatController
                     Id = id,
                     Title = title,
                     Text = text,
-                    ActionsVisibility = hideActions ? UIVisibility.Collapsed : UIVisibility.Visible,
-                    ToolsVisibility = hideActions ? UIVisibility.Collapsed : UIVisibility.Visible
+                    ToolsVisibility = streaming ? UIVisibility.Collapsed : UIVisibility.Visible
                 });
             }
         }
@@ -589,22 +583,40 @@ internal sealed partial class ChatController
         return candidates;
     }
 
-    private Task<ScenarioBatchResult> RunBeforeSendBatchAsync(string chatId, Chat startChat, IReadOnlyList<StoredDocument<Scenario>> scenarios, CancellationToken cancellationToken)
-        => RunScenarioBatchOnOpenChatAsync(chatId, startChat, scenarios, bypassGates: false, commitImmediately: false, startChat, cancellationToken);
+    private Task<ScenarioBatchResult> RunBeforeSendBatchAsync(BeforeSendJob beforeJob, Chat startChat, CancellationToken cancellationToken)
+        => RunScenarioBatchOnOpenChatAsync(
+            beforeJob.ChatId,
+            startChat,
+            beforeJob.Scenarios,
+            bypassGates: false,
+            commitImmediately: false,
+            startChat,
+            cancellationToken,
+            (beforeJob.InitialDraft, beforeJob.InitialDraftGenerationId, beforeJob.InitialContinuations)
+        );
 
-    private async Task<ScenarioBatchResult> RunScenarioBatchOnOpenChatAsync(string chatId, Chat startChat, IReadOnlyList<StoredDocument<Scenario>> scenarios, bool bypassGates, bool commitImmediately, Chat? preTurnChat, CancellationToken cancellationToken)
+    private async Task<ScenarioBatchResult> RunScenarioBatchOnOpenChatAsync(string chatId, Chat startChat, IReadOnlyList<StoredDocument<Scenario>> scenarios, bool bypassGates, bool commitImmediately, Chat? preTurnChat, CancellationToken cancellationToken, (string Draft, string? GenerationId, IReadOnlyList<string> Continuations)? capturedDraft = null)
     {
         ModelClients clients = Context.Services.GetRequiredService<ModelClients>();
         var initialDraft = string.Empty;
         string? initialDraftGen = null;
         List<string> initialContinuations = [];
 
-        await Context.Runtime.InvokeAsync(() =>
+        if (capturedDraft is var (capturedText, capturedGen, capturedCont))
         {
-            initialDraft = Draft;
-            initialDraftGen = _draftGenerationId;
-            initialContinuations = [.. _draftContinuations];
-        }, CancellationToken.None).ConfigureAwait(false);
+            initialDraft = capturedText;
+            initialDraftGen = capturedGen;
+            initialContinuations = [.. capturedCont];
+        }
+        else
+        {
+            await Context.Runtime.InvokeAsync(() =>
+            {
+                initialDraft = Draft;
+                initialDraftGen = _draftGenerationId;
+                initialContinuations = [.. _draftContinuations];
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
 
         DraftStreamState draftState = new(initialDraft, initialDraftGen, initialContinuations);
         var allSucceeded = true;
@@ -615,13 +627,13 @@ internal sealed partial class ChatController
             BypassGates = bypassGates,
             PreTurnChat = preTurnChat,
             OnStreamChunkAsync = (scenario, nodeId, anchorId, text, thought) => OnScenarioStreamChunkAsync(scenario.Id, scenario.Document.Name, nodeId, anchorId, text, thought),
-            OnDraftChunkAsync = (scenario, partial) => OnScenarioDraftChunkAsync(draftState, scenario.Id, partial),
+            OnDraftChunkAsync = commitImmediately ? (scenario, partial) => OnScenarioDraftChunkAsync(draftState, scenario.Id, partial) : null,
             OnScenarioFinishedAsync = async (scenario, outcome, liveChat) =>
             {
                 if (!outcome.Succeeded || outcome.Cancelled)
                     allSucceeded = false;
 
-                await OnScenarioFinishedAsync(chatId, draftState, commitImmediately, scenario, outcome, liveChat).ConfigureAwait(false);
+                await OnScenarioFinishedAsync(chatId, draftState, initialDraftGen, initialContinuations, commitImmediately, scenario, outcome, liveChat).ConfigureAwait(false);
             }
         };
 
@@ -632,7 +644,7 @@ internal sealed partial class ChatController
         {
             await Context.Runtime.InvokeAsync(() =>
             {
-                Draft = initialDraft;
+                RestoreDraft(initialDraft, initialDraftGen, initialContinuations);
                 _streamingRecords.Clear();
                 RefreshRealizedRecords();
             }, CancellationToken.None).ConfigureAwait(false);
@@ -641,11 +653,21 @@ internal sealed partial class ChatController
         return new ScenarioBatchResult(updated, succeeded, draftState.CommittedDraft, draftState.DraftGenerationId, draftState.DraftContinuations, draftState.ReopenStage);
     }
 
+    private void RestoreDraft(string draft, string? generationId, IReadOnlyList<string> continuations)
+    {
+        if (string.IsNullOrEmpty(Draft))
+        {
+            Draft = draft;
+            _draftGenerationId = generationId;
+            _draftContinuations.Clear();
+            _draftContinuations.AddRange(continuations);
+        }
+    }
+
     private void ApplyCommittedBeforeSendBatch(ScenarioBatchResult batch)
     {
         _chat = batch.Chat;
         _streamingRecords.Clear();
-        Draft = batch.FinalDraft;
         _draftGenerationId = batch.DraftGenerationId;
         _draftContinuations.Clear();
         _draftContinuations.AddRange(batch.DraftContinuations);
@@ -698,7 +720,7 @@ internal sealed partial class ChatController
             Draft = partialDraft;
         }, CancellationToken.None).ConfigureAwait(false);
 
-    private async ValueTask OnScenarioFinishedAsync(string chatId, DraftStreamState draftState, bool commitImmediately, StoredDocument<Scenario> scenario, ScenarioExecutionOutcome outcome, Chat liveChat)
+    private async ValueTask OnScenarioFinishedAsync(string chatId, DraftStreamState draftState, string? initialDraftGen, IReadOnlyList<string> initialContinuations, bool commitImmediately, StoredDocument<Scenario> scenario, ScenarioExecutionOutcome outcome, Chat liveChat)
     {
         if (outcome.Cancelled || !outcome.Succeeded)
         {
@@ -706,7 +728,7 @@ internal sealed partial class ChatController
             {
                 if (!commitImmediately)
                 {
-                    Draft = draftState.InitialDraft;
+                    RestoreDraft(draftState.InitialDraft, initialDraftGen, initialContinuations);
                     draftState.StreamingScenarioId = null;
                 }
                 else if (draftState.StreamingScenarioId == scenario.Id)
@@ -738,11 +760,11 @@ internal sealed partial class ChatController
 
             if (outcome.Delta.Draft is string stagedDraft)
             {
-                Draft = stagedDraft;
                 draftState.ApplyDraft(stagedDraft, outcome.Delta.DraftGenerationId, outcome.Delta.DraftContinued);
 
                 if (commitImmediately)
                 {
+                    Draft = stagedDraft;
                     _draftGenerationId = draftState.DraftGenerationId;
                     _draftContinuations.Clear();
                     _draftContinuations.AddRange(draftState.DraftContinuations);
@@ -777,8 +799,8 @@ internal sealed partial class ChatController
 
         if (commitImmediately && Data.Chats.Exists(chatId))
         {
-            await WriteChatAsync(chatId, liveChat, CancellationToken.None).ConfigureAwait(false);
-            GalleryPictures.SweepUnreferencedChatMedia(Data, chatId, liveChat.Visuals);
+            if (await TryWriteChatAsync(chatId, liveChat, CancellationToken.None).ConfigureAwait(false))
+                GalleryPictures.SweepUnreferencedChatMedia(Data, chatId, liveChat.Visuals);
         }
     }
 
@@ -798,14 +820,19 @@ internal sealed partial class ChatController
     {
         await Context.Runtime.InvokeAsync(() =>
         {
+            var refreshRecords = _streamingRecords.Count > 0 || _hiddenBackupRecordIds.Count > 0;
             Activity.Clear(this);
             _streamingRecords.Clear();
             _generating = false;
             _generation = null;
             _hiddenBackupRecordIds.Clear();
+            MessageToolsEnabled = true;
+            RecordActionsVisibility = UIVisibility.Visible;
             ShowSendButton(stops: false);
-            RefreshRealizedMessages();
-            RefreshRealizedRecords();
+
+            if (refreshRecords)
+                RefreshRealizedRecords();
+
             ShowLastActions();
         }, CancellationToken.None).ConfigureAwait(false);
     }

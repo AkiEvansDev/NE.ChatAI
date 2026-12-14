@@ -15,12 +15,6 @@ internal abstract partial class ShellController : UIControllerBase
 {
     public const string AppName = "NE.ChatAI";
     public const string DefaultUserName = "User";
-    public const byte MessageSurfaceOpacity = 160;
-
-    private static readonly UIThemeColor MessageSurface = UIThemeColor.Create(
-        UIThemeDefaults.LightPalette.Background.WithOpacity(MessageSurfaceOpacity),
-        UIThemeDefaults.DarkPalette.Background.WithOpacity(MessageSurfaceOpacity)
-    );
 
     private readonly Lock _changeSync = new();
     private ChatActivity? _activity;
@@ -31,10 +25,10 @@ internal abstract partial class ShellController : UIControllerBase
     private bool _justInitialized;
 
     [RecursiveMember]
-    public partial UIThemeColor? ChatSurface { get; set; }
+    public partial double BackgroundDim { get; set; } = AppSettings.DefaultBackgroundDim;
 
     [RecursiveMember]
-    public partial double BackgroundDim { get; set; } = AppSettings.DefaultBackgroundDim;
+    public partial double BackgroundBlur { get; set; } = AppSettings.DefaultBackgroundBlur;
 
     [RecursiveMember]
     public partial string BackgroundPreviewText { get; set; } = string.Empty;
@@ -54,8 +48,8 @@ internal abstract partial class ShellController : UIControllerBase
         _ = Origin;
         BackgroundPreviewText = Context.Translate("chatai.background.preview.text") ?? string.Empty;
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
-        ApplyChatSurface(settings.MessageBackground);
         BackgroundDim = Math.Clamp(settings.BackgroundDim, 0, 1);
+        BackgroundBlur = Math.Clamp(settings.BackgroundBlur, 0, AppSettings.MaxBackgroundBlur);
         await LoadPresetsAsync(runtimeActive: false, cancellationToken).ConfigureAwait(false);
         await LoadChatsAsync(cancellationToken, runtimeActive: false).ConfigureAwait(false);
         _justInitialized = true;
@@ -80,8 +74,8 @@ internal abstract partial class ShellController : UIControllerBase
         }
 
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
-        ApplyChatSurface(settings.MessageBackground);
         BackgroundDim = Math.Clamp(settings.BackgroundDim, 0, 1);
+        BackgroundBlur = Math.Clamp(settings.BackgroundBlur, 0, AppSettings.MaxBackgroundBlur);
         await LoadGenerationAsync(cancellationToken).ConfigureAwait(false);
         await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -168,8 +162,8 @@ internal abstract partial class ShellController : UIControllerBase
             AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
             await Context.Runtime.InvokeAsync(() =>
             {
-                ApplyChatSurface(settings.MessageBackground);
                 BackgroundDim = Math.Clamp(settings.BackgroundDim, 0, 1);
+                BackgroundBlur = Math.Clamp(settings.BackgroundBlur, 0, AppSettings.MaxBackgroundBlur);
             }, cancellationToken).ConfigureAwait(false);
             await LoadGenerationAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -201,9 +195,6 @@ internal abstract partial class ShellController : UIControllerBase
 
         return base.OnLanguageChangedAsync(language, cancellationToken);
     }
-
-    protected virtual void ApplyChatSurface(bool enabled)
-        => ChatSurface = enabled ? MessageSurface : null;
 
     protected async Task<(byte[] Content, string? ContentType)?> TakePictureAsync(PictureSlot picture, CancellationToken cancellationToken)
     {

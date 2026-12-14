@@ -60,7 +60,7 @@ public static class ChatEditing
     {
         ArgumentNullException.ThrowIfNull(messages);
 
-        for (var i = 0; i < messages.Count; i++)
+        for (var i = messages.Count - 1; i >= 0; i--)
         {
             if (messages[i].Id == messageId)
                 return i;

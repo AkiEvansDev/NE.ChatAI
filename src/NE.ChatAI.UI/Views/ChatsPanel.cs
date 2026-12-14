@@ -16,21 +16,12 @@ internal static class ChatsPanel
     private const string ListSwitchId = "chatai-list-switch";
 
     public static ContainerComponent CreateHeading()
-        => UILayout.Panes<ShellController>(CreateListSwitch(), CreateCharacterTitle(), static x => x.ChatsPanes, stacked: true)
-            .SetMinHeight(UILayoutLength.Absolute(HeaderAvatarSize));
-
-    private static ButtonGroupComponent CreateListSwitch()
-        => new ButtonGroupComponent(ListSwitchId)
-            .SetSize(UISize.Small)
-            .SetItems([
-                new ButtonItem { Id = ShellController.CharactersList, Title = "chatai.chats.characters" },
-                new ButtonItem { Id = ShellController.PersonasList, Title = "chatai.chats.personas" },
-                new ButtonItem { Id = ShellController.WorldsList, Title = "chatai.chats.worlds" }
-            ])
-            .BindSelectedKey<ShellController>(static x => x.PanelList, mode: UIBindingMode.OneWay)
-            .OnItemClick(nameof(ShellController.SwitchList), UIAction.ArgCurrentItemKey("list"))
-            .SetHorizontalAlignment(UIAlignment.Start)
-            .SetVerticalAlignment(UIAlignment.Center);
+        => UILayout.Panes<ShellController>(
+            UIText.Subtitle("chatai.panel.chats").SetVerticalAlignment(UIAlignment.Center),
+            CreateCharacterTitle(),
+            static x => x.ChatsPanes,
+            stacked: true
+        );
 
     private static StackPanelComponent CreateCharacterTitle()
         => UILayout.Row(8,
@@ -56,6 +47,21 @@ internal static class ChatsPanel
             .SetWidth(UILayoutLength.Absolute(size))
             .SetVerticalAlignment(UIAlignment.Center);
 
+    public static ButtonGroupComponent CreateSubheader()
+        => new ButtonGroupComponent(ListSwitchId)
+            .SetSize(UISize.Small)
+            .SetWidth(UILayoutLength.Fill())
+            .SetMargin(UIThickness.All(0, -6, 0, 0))
+            .SetItems([
+                new ButtonItem { Id = ShellController.CharactersList, Title = "chatai.chats.characters" },
+                new ButtonItem { Id = ShellController.PersonasList, Title = "chatai.chats.personas" },
+                new ButtonItem { Id = ShellController.WorldsList, Title = "chatai.chats.worlds" },
+                new ButtonItem { Id = ShellController.ProfilesList, Title = "chatai.chats.profiles" }
+            ])
+            .BindSelectedKey<ShellController>(static x => x.PanelList, mode: UIBindingMode.OneWay)
+            .OnItemClick(nameof(ShellController.SwitchList), UIAction.ArgCurrentItemKey("list"))
+            .BindVisibility<ShellController>(static x => x.ChatsPanes.ListVisibility);
+
     public static ContainerComponent CreateBody()
         => UILayout.Panes<ShellController>(CreateLists(), CreateCharacterChats(), static x => x.ChatsPanes, stacked: true);
 
@@ -67,7 +73,9 @@ internal static class ChatsPanel
             CreateList("chatai-persona-list", ShellController.PersonasList, static x => x.PersonaRows, static x => x.PersonasEmpty, showEdit: false)
                 .OnItemClick(nameof(ShellController.OpenPersonaAsync), UIAction.ArgCurrentItemKey("personaId")),
             CreateList("chatai-world-list", ShellController.WorldsList, static x => x.WorldRows, static x => x.WorldsEmpty, showEdit: false)
-                .OnItemClick(nameof(ShellController.OpenWorldAsync), UIAction.ArgCurrentItemKey("worldId"))
+                .OnItemClick(nameof(ShellController.OpenWorldAsync), UIAction.ArgCurrentItemKey("worldId")),
+            CreateList("chatai-profile-list", ShellController.ProfilesList, static x => x.ProfileRows, static x => x.ProfilesEmpty, showEdit: true)
+                .OnItemClick(nameof(ShellController.OpenProfileAsync), UIAction.ArgCurrentItemKey("profileId"))
         );
 
     private static TextInputComponent CreateSearch()
@@ -120,13 +128,6 @@ internal static class ChatsPanel
             .AddChild(UILayout.Stack(0,
                     UILayout.Row(8,
                         new TextComponent().BindTitle<CardRow>(static x => x.Name, UIBindingScope.Relative).AsSubtitle(),
-                        new BadgeComponent()
-                            .SetTitle("chatai.chats.default")
-                            .SetVariant(UIBadgeVariant.Surface)
-                            .SetColor(UIThemeColor.Primary)
-                            .SetTitleType(UITextAppearance.Caption)
-                            .SetVerticalAlignment(UIAlignment.Center)
-                            .BindVisibility<CardRow>(static x => x.DefaultVisibility, UIBindingScope.Relative),
                         CreateActiveBadge<CardRow>(static x => x.ActiveVisibility)
                     ),
                     // Subtitle's 24px line height carries ~5px top leading and ~3px descender air, so 0px gap + 4px bottom margin balances the 16px tag pills against the 44px avatar.
@@ -151,8 +152,8 @@ internal static class ChatsPanel
     private static BadgeComponent CreateActiveBadge<TSource>(Expression<Func<TSource, object?>> visibility)
         => new BadgeComponent()
             .SetTitle("chatai.chats.active")
-            .SetVariant(UIBadgeVariant.Surface)
-            .SetColor(UIThemeColor.Success)
+            .SetVariant(UIBadgeVariant.Success)
+            .SetFill(UIBadgeFill.Dot)
             .SetTitleType(UITextAppearance.Caption)
             .SetVerticalAlignment(UIAlignment.Center)
             .BindVisibility(visibility, UIBindingScope.Relative);
@@ -252,6 +253,8 @@ internal static class ChatsPanel
             CharacterView.CreateDialog(),
             PersonaView.CreateDialog(),
             WorldView.CreateDialog(),
+            ProfileView.CreateDialog(),
+            ProfileView.CreateStartDialog(),
             UIDialogs.Form(
                 ShellController.GalleryTagDialogKey,
                 "chatai.gallery.tag.title",
@@ -268,6 +271,7 @@ internal static class ChatsPanel
             UIDialogs.BoundConfirm<ShellController>(ShellController.DeleteCharacterDialogKey, "chatai.character.delete.title", static x => x.DeleteCardQuestion, UIStandardAction.Delete.Title, nameof(ShellController.DeletePanelCardAsync)),
             UIDialogs.BoundConfirm<ShellController>(ShellController.DeletePersonaDialogKey, "chatai.persona.delete.title", static x => x.DeleteCardQuestion, UIStandardAction.Delete.Title, nameof(ShellController.DeletePanelCardAsync)),
             UIDialogs.BoundConfirm<ShellController>(ShellController.DeleteWorldDialogKey, "chatai.world.delete.title", static x => x.DeleteCardQuestion, UIStandardAction.Delete.Title, nameof(ShellController.DeletePanelCardAsync)),
+            UIDialogs.BoundConfirm<ShellController>(ShellController.DeleteProfileDialogKey, "chatai.profile.delete.title", static x => x.DeleteCardQuestion, UIStandardAction.Delete.Title, nameof(ShellController.DeletePanelCardAsync)),
             UIDialogs.Form(
                 ShellController.RenameChatDialogKey,
                 "chatai.chat.rename.title",

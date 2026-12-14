@@ -8,7 +8,6 @@ namespace NE.ChatAI.Views;
 internal static class CardEditor
 {
     private const double AvatarSize = 92;
-    private const double SwatchSize = 32;
 
     // Margin on the avatar rather than grid spacing, which would apply across all 24 columns and crush mobile width.
     public static ContainerComponent CreateHead()
@@ -207,9 +206,8 @@ internal static class CardEditor
                     .SetTemplate(new ContainerComponent()
                         .SetColumn(1, UIGridUnit.Auto())
                         .AddChild(new ColorInputComponent()
+                            .AsSwatch()
                             .SetShowOpacity(true)
-                            .SetWidth(UILayoutLength.Absolute(SwatchSize))
-                            .SetHeight(UILayoutLength.Absolute(SwatchSize))
                             .BindValue<TagRow>(static x => x.Color, UIBindingScope.Relative)
                             .OnChange(nameof(ShellController.SaveTagColorAsync), UIAction.ArgCurrentItemKey("tag"))
                             .SetVerticalAlignment(UIAlignment.Center)

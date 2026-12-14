@@ -131,7 +131,10 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
                     .SetTitle("chatai.scenarios.pinned")
                     .BindValue<ScenarioController>(static x => x.ScenarioPinned)
                     .OnChange(nameof(ScenarioController.SaveMetaAsync)),
-                triggerSelect,
+                UIForm.Row(
+                    triggerSelect,
+                    Number("chatai.scenarios.order", static x => x.ScenarioOrder, ScenarioController.MinOrder, ScenarioController.MaxOrder, 10)
+                ),
                 UILayout.Stack(10,
                         gateSwitch,
                         UILayout.Stack(10,

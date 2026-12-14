@@ -89,7 +89,7 @@ internal sealed record MessageSlice(IReadOnlyList<PromptMessage> Messages, strin
 {
     public static MessageSlice Empty { get; } = new([], null, null, string.Empty);
 
-    public static MessageSlice From(ChatHistorySlice slice, string characterName, string userName)
+    public static MessageSlice From(ChatHistorySlice slice, string characterName, string userName, IReadOnlyDictionary<string, string>? extraMacros = null)
     {
         ArgumentNullException.ThrowIfNull(slice);
 
@@ -113,13 +113,29 @@ internal sealed record MessageSlice(IReadOnlyList<PromptMessage> Messages, strin
                 _ => "System"
             };
             var text = message.ExpandMacros
-                ? Macros.Render(message.Text, names ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["char"] = characterName, ["user"] = userName })
+                ? Macros.Render(message.Text, names ??= BuildMacroNames(characterName, userName, extraMacros))
                 : message.Text;
 
             _ = builder.Append(speaker).Append(": ").Append(text);
         }
 
         return new MessageSlice(slice.Messages, slice.FirstMessageId, slice.LastMessageId, builder.ToString());
+    }
+
+    private static Dictionary<string, string> BuildMacroNames(string characterName, string userName, IReadOnlyDictionary<string, string>? extraMacros)
+    {
+        Dictionary<string, string> names = [with(StringComparer.OrdinalIgnoreCase)];
+
+        if (extraMacros is not null)
+        {
+            foreach (KeyValuePair<string, string> pair in extraMacros)
+                names[pair.Key] = pair.Value;
+        }
+
+        names["char"] = characterName;
+        names["user"] = userName;
+
+        return names;
     }
 
     public override string ToString()

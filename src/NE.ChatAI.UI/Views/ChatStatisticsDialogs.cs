@@ -36,7 +36,7 @@ internal static class ChatStatisticsDialogs
                     .BindVisibility<ChatController>(static x => x.StatisticsContentVisibility)
             ),
             width: UIColumnWidth.Wide,
-            trailing: [CreateDetailSwitch(), CreateScopeSwitch()]
+            trailing: [CreateScopeSwitch()]
         ) with
         {
             Height = UIResponsive<UILayoutLength>.Create(UILayoutLength.Fill())
@@ -54,14 +54,33 @@ internal static class ChatStatisticsDialogs
 
     private static StackPanelComponent CreateTokensTab()
         => UILayout.Stack(16,
-            CreateContextShareBar(static x => x.LatestContextShares, static x => x.LatestContextTitle, static x => x.LatestContextTotal),
+            UILayout.Stack(8,
+                UILayout.Ends(
+                    UIText.Body()
+                        .SetTitleWrap(true)
+                        .BindTitle<ChatController>(static x => x.LatestContextTitle)
+                        .SetVerticalAlignment(UIAlignment.Center),
+                    CreateDetailSwitch()
+                ),
+                CreateContextShareBar(static x => x.LatestContextShares, title: null, static x => x.LatestContextTotal)
+            ),
             UIPage.Labelled("chatai.stats.turns.title", CreateTokensPerTurnChart(), wrap: true)
         );
 
-    private static ShareBarComponent CreateContextShareBar(Expression<Func<ChatController, object?>> items, Expression<Func<ChatController, object?>> title, Expression<Func<ChatController, object?>> total)
-        => new ShareBarComponent()
+    private static ButtonGroupComponent CreateDetailSwitch()
+        => new ButtonGroupComponent()
+            .SetSize(UISize.Small)
+            .SetItems([
+                new ButtonItem { Id = ChatController.CompactDetail, Title = "chatai.stats.detail.compact" },
+                new ButtonItem { Id = ChatController.DetailedDetail, Title = "chatai.stats.detail.detailed" }
+            ])
+            .BindSelectedKey<ChatController>(static x => x.StatisticsDetail, mode: UIBindingMode.OneWay)
+            .OnItemClick(nameof(ChatController.SwitchStatisticsDetailAsync), UIAction.ArgCurrentItemKey("detail"));
+
+    private static ShareBarComponent CreateContextShareBar(Expression<Func<ChatController, object?>> items, Expression<Func<ChatController, object?>>? title, Expression<Func<ChatController, object?>> total)
+    {
+        ShareBarComponent bar = new ShareBarComponent()
             .BindItems(items)
-            .BindTitle(title)
             .BindTotal(total)
             .SetX<ContextShareItem>(static x => x.BlockKey)
             .SetXAxis(UIChartAxis.Category(translate: true))
@@ -69,6 +88,9 @@ internal static class ChatStatisticsDialogs
             .AddSeries<ContextShareItem>("tokens", "chatai.stats.axis.tokens", static x => x.Tokens)
             .SetRemainderCaption("chatai.stats.block.remaining")
             .SetShowLegendValues(true);
+
+        return title is null ? bar : bar.BindTitle(title);
+    }
 
     private static BarChartComponent CreateTokensPerTurnChart()
         => new BarChartComponent()
@@ -134,16 +156,6 @@ internal static class ChatStatisticsDialogs
             .AddSeries<TurnChartItem>("promptTime", "chatai.stats.series.prompt-time", static x => x.PromptSeconds, color: UIThemeColor.Accent)
             .AddSeries<TurnChartItem>("generationTime", "chatai.stats.series.generation-time", static x => x.GenerationSeconds, color: UIThemeColor.Primary);
 
-    private static ButtonGroupComponent CreateDetailSwitch()
-        => new ButtonGroupComponent()
-            .SetSize(UISize.Small)
-            .SetItems([
-                new ButtonItem { Id = ChatController.CompactDetail, Title = "chatai.stats.detail.compact" },
-                new ButtonItem { Id = ChatController.DetailedDetail, Title = "chatai.stats.detail.detailed" }
-            ])
-            .BindSelectedKey<ChatController>(static x => x.StatisticsDetail, mode: UIBindingMode.OneWay)
-            .OnItemClick(nameof(ChatController.SwitchStatisticsDetailAsync), UIAction.ArgCurrentItemKey("detail"));
-
     private static ButtonGroupComponent CreateScopeSwitch()
         => new ButtonGroupComponent()
             .SetSize(UISize.Small)
@@ -152,7 +164,8 @@ internal static class ChatStatisticsDialogs
                 new ButtonItem { Id = ChatController.AllScope, Title = "chatai.stats.scope.all" }
             ])
             .BindSelectedKey<ChatController>(static x => x.StatisticsScope, mode: UIBindingMode.OneWay)
-            .OnItemClick(nameof(ChatController.SwitchStatisticsScopeAsync), UIAction.ArgCurrentItemKey("scope"));
+            .OnItemClick(nameof(ChatController.SwitchStatisticsScopeAsync), UIAction.ArgCurrentItemKey("scope"))
+            .BindVisibility<ChatController>(static x => x.StatisticsContentVisibility);
 
     public static UIDialog CreateMessageInfo()
         => UIDialogs.Create(ChatController.MessageInfoDialogKey, "chatai.stats.info.title", UILayout.Stack(12,

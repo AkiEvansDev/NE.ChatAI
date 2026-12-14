@@ -10,16 +10,18 @@ namespace NE.ChatAI.Controllers;
 internal sealed class MessageSource : UIItemSourceBase<ChatMessageItem>
 {
     private Func<IReadOnlyList<ChatMessage>> _messages = static () => [];
-    private Func<ChatMessage, ChatMessageItem>? _shape;
+    private Func<ChatMessage, Dictionary<string, int>?, ChatMessageItem>? _shape;
+    private Func<Dictionary<string, int>?>? _prepareWindow;
 
     internal ChatMessageItem? Live { get; set; }
 
     public bool EndsAtLive { get; private set; }
 
-    public void Attach(Func<IReadOnlyList<ChatMessage>> messages, Func<ChatMessage, ChatMessageItem> shape)
+    public void Attach(Func<IReadOnlyList<ChatMessage>> messages, Func<ChatMessage, Dictionary<string, int>?, ChatMessageItem> shape, Func<Dictionary<string, int>?>? prepareWindow = null)
     {
         _messages = messages;
         _shape = shape;
+        _prepareWindow = prepareWindow;
         Live = null;
         EndsAtLive = false;
     }
@@ -94,10 +96,11 @@ internal sealed class MessageSource : UIItemSourceBase<ChatMessageItem>
 
         start = Math.Clamp(start, 0, total);
         var end = Math.Clamp(start + count, start, total);
+        Dictionary<string, int>? indexById = start < end ? _prepareWindow?.Invoke() : null;
         List<ChatMessageItem> items = [with(end - start + 1)];
 
         for (var i = start; i < end; i++)
-            items.Add(Live is ChatMessageItem live && live.Id == messages[i].Id ? live : _shape(messages[i]));
+            items.Add(Live is ChatMessageItem live && live.Id == messages[i].Id ? live : _shape(messages[i], indexById));
 
         if (end == total && Live is ChatMessageItem pending && !items.Exists(item => item.Id == pending.Id))
             items.Add(pending);

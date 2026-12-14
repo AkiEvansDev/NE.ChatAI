@@ -135,6 +135,39 @@ public static class GalleryPictures
         return Path.Combine(data.Characters.FolderOf(characterId), ImagesFolderName);
     }
 
+    /// <summary>Lists every image in <paramref name="blueprintId"/>'s gallery (<c>&lt;blueprint-id&gt;.&lt;id&gt;</c>), ordered by slug.</summary>
+    public static IReadOnlyList<GalleryImage> ListBlueprint(DataFolder data, string? blueprintId, IReadOnlyDictionary<string, string>? imageTags = null)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        return Slug.IsValidId(blueprintId) && data.Blueprints.Exists(blueprintId!)
+            ? ListFolder(BlueprintFolderOf(data, blueprintId!), blueprintId!, imageTags)
+            : [];
+    }
+
+    /// <summary>Lists every image in <paramref name="blueprintId"/>'s gallery together with its persisted alias tags.</summary>
+    public static async Task<IReadOnlyList<GalleryImage>> ListBlueprintAsync(DataFolder data, string? blueprintId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        if (!Slug.IsValidId(blueprintId))
+            return [];
+
+        Blueprint? blueprint = await data.Blueprints.ReadAsync(blueprintId!, cancellationToken).ConfigureAwait(false);
+
+        return blueprint is null
+            ? []
+            : ListFolder(BlueprintFolderOf(data, blueprintId!), blueprintId!, blueprint.ImageTags);
+    }
+
+    /// <summary>The blueprint gallery directory (<c>data/blueprints/&lt;id&gt;/images</c>).</summary>
+    public static string BlueprintFolderOf(DataFolder data, string blueprintId)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        return Path.Combine(data.Blueprints.FolderOf(blueprintId), ImagesFolderName);
+    }
+
     /// <summary>The file path of <paramref name="imageId"/> in the global gallery, or <c>null</c> when absent.</summary>
     public static string? GlobalPathOf(DataFolder data, string? imageId)
     {
@@ -152,6 +185,20 @@ public static class GalleryPictures
             ? PictureFiles.Find(CharacterFolderOf(data, characterId!), imageId!)
             : null;
     }
+
+    /// <summary>The file path of <paramref name="imageId"/> in <paramref name="blueprintId"/>'s gallery, or <c>null</c> when absent.</summary>
+    public static string? BlueprintPathOf(DataFolder data, string? blueprintId, string? imageId)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        return Slug.IsValidId(blueprintId) && Slug.IsValidId(imageId) && data.Blueprints.Exists(blueprintId!)
+            ? PictureFiles.Find(BlueprintFolderOf(data, blueprintId!), imageId!)
+            : null;
+    }
+
+    /// <summary>The file path of <paramref name="imageId"/> in a character's or blueprint's gallery by <paramref name="scopeId"/>, or <c>null</c> when absent.</summary>
+    public static string? ScopedPathOf(DataFolder data, string? scopeId, string? imageId)
+        => CharacterPathOf(data, scopeId, imageId) ?? BlueprintPathOf(data, scopeId, imageId);
 
     /// <summary>The file path of scenario-generated <paramref name="imageId"/> in <paramref name="chatId"/>'s media folder, or <c>null</c> when absent.</summary>
     public static string? ChatMediaPathOf(DataFolder data, string? chatId, string? imageId)
@@ -201,6 +248,18 @@ public static class GalleryPictures
 
             for (var j = 0; j < charImages.Count; j++)
                 _ = reserved.Add(charImages[j].Id);
+        }
+
+        DocumentListing<Blueprint> blueprints = await data.Blueprints.ListAsync(cancellationToken).ConfigureAwait(false);
+
+        for (var i = 0; i < blueprints.Items.Count; i++)
+        {
+            StoredDocument<Blueprint> stored = blueprints.Items[i];
+            AddTagValues(reserved, stored.Document.ImageTags);
+            IReadOnlyList<GalleryImage> bpImages = ListBlueprint(data, stored.Id);
+
+            for (var j = 0; j < bpImages.Count; j++)
+                _ = reserved.Add(bpImages[j].Id);
         }
 
         return reserved;
@@ -299,6 +358,37 @@ public static class GalleryPictures
         return reserved;
     }
 
+    /// <summary>Stores a new picture in <paramref name="blueprintId"/>'s gallery under a collision-free slug derived from <paramref name="preferredName"/>.</summary>
+    public static async Task<GalleryImage> WriteBlueprintAsync(DataFolder data, string blueprintId, string? preferredName, ReadOnlyMemory<byte> picture, string? contentType, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        if (!Slug.IsValidId(blueprintId) || !data.Blueprints.Exists(blueprintId))
+            throw new ArgumentException($"'{blueprintId}' is not an existing blueprint id.", nameof(blueprintId));
+
+        HashSet<string> reserved = await CollectReservedBlueprintSlugsAsync(data, blueprintId, cancellationToken).ConfigureAwait(false);
+        GalleryImage stored = await WriteGalleryAsync(BlueprintFolderOf(data, blueprintId), blueprintId, preferredName, picture, contentType, reserved, cancellationToken).ConfigureAwait(false);
+        data.Blueprints.NotifyChanged(blueprintId);
+
+        return stored;
+    }
+
+    private static async Task<HashSet<string>> CollectReservedBlueprintSlugsAsync(DataFolder data, string blueprintId, CancellationToken cancellationToken)
+    {
+        HashSet<string> reserved = [with(StringComparer.Ordinal), GlobalScope];
+        AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
+        AddTagValues(reserved, settings.ImageTags);
+        IReadOnlyList<GalleryImage> globalImages = ListGlobal(data);
+
+        for (var i = 0; i < globalImages.Count; i++)
+            _ = reserved.Add(globalImages[i].Id);
+
+        if (await data.Blueprints.ReadAsync(blueprintId, cancellationToken).ConfigureAwait(false) is Blueprint blueprint)
+            AddTagValues(reserved, blueprint.ImageTags);
+
+        return reserved;
+    }
+
     /// <summary>Replaces the file of <paramref name="imageId"/> in the global gallery while keeping its slug id and assigned tag.</summary>
     public static async Task<GalleryImage?> ReplaceGlobalAsync(DataFolder data, string imageId, ReadOnlyMemory<byte> picture, string? contentType, CancellationToken cancellationToken)
     {
@@ -349,6 +439,22 @@ public static class GalleryPictures
         return replaced;
     }
 
+    /// <summary>Replaces the file of <paramref name="imageId"/> in <paramref name="blueprintId"/>'s gallery while keeping its slug id and assigned tag.</summary>
+    public static async Task<GalleryImage?> ReplaceBlueprintAsync(DataFolder data, string blueprintId, string imageId, ReadOnlyMemory<byte> picture, string? contentType, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        if (!Slug.IsValidId(blueprintId) || await data.Blueprints.ReadAsync(blueprintId, cancellationToken).ConfigureAwait(false) is not Blueprint blueprint)
+            return null;
+
+        GalleryImage? replaced = await ReplaceInFolderAsync(BlueprintFolderOf(data, blueprintId), blueprintId, imageId, picture, contentType, blueprint.ImageTags, cancellationToken).ConfigureAwait(false);
+
+        if (replaced is not null)
+            data.Blueprints.NotifyChanged(blueprintId);
+
+        return replaced;
+    }
+
     /// <summary>Assigns or clears an alias tag on <paramref name="imageId"/> in the global gallery, enforcing uniqueness across the global gallery and every character.</summary>
     public static async Task<GalleryTagResult> SetGlobalTagAsync(DataFolder data, string imageId, string? rawTag, CancellationToken cancellationToken)
     {
@@ -379,6 +485,16 @@ public static class GalleryPictures
             StoredDocument<Character> stored = characters.Items[i];
 
             if (HasCollision(ListCharacter(data, stored.Id, stored.Document.ImageTags), normalized, excludedImageId: null))
+                return new GalleryTagResult(null, Conflict: true);
+        }
+
+        DocumentListing<Blueprint> blueprints = await data.Blueprints.ListAsync(cancellationToken).ConfigureAwait(false);
+
+        for (var i = 0; i < blueprints.Items.Count; i++)
+        {
+            StoredDocument<Blueprint> stored = blueprints.Items[i];
+
+            if (HasCollision(ListBlueprint(data, stored.Id, stored.Document.ImageTags), normalized, excludedImageId: null))
                 return new GalleryTagResult(null, Conflict: true);
         }
 
@@ -465,6 +581,43 @@ public static class GalleryPictures
         return new GalleryTagResult(normalized, Conflict: false);
     }
 
+    /// <summary>Assigns or clears an alias tag on <paramref name="imageId"/> in <paramref name="blueprintId"/>'s gallery, enforcing uniqueness across that blueprint and the global gallery.</summary>
+    public static async Task<GalleryTagResult> SetBlueprintTagAsync(DataFolder data, string blueprintId, string imageId, string? rawTag, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        if (!Slug.IsValidId(blueprintId)
+            || !Slug.IsValidId(imageId)
+            || BlueprintPathOf(data, blueprintId, imageId) is null
+            || await data.Blueprints.ReadAsync(blueprintId, cancellationToken).ConfigureAwait(false) is not Blueprint blueprint)
+        {
+            return new GalleryTagResult(null, Conflict: false, Invalid: true);
+        }
+
+        var folder = BlueprintFolderOf(data, blueprintId);
+
+        if (string.IsNullOrWhiteSpace(rawTag))
+        {
+            await data.Blueprints.WriteAsync(blueprintId, blueprint with { ImageTags = BuildUpdatedTags(folder, blueprint.ImageTags, imageId, null) }, cancellationToken).ConfigureAwait(false);
+            return new GalleryTagResult(null, Conflict: false);
+        }
+
+        if (StripScopeAndSlug(rawTag, blueprintId) is not string normalized)
+            return new GalleryTagResult(null, Conflict: false, Invalid: true);
+
+        AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
+
+        if (HasCollision(ListGlobal(data, settings.ImageTags), normalized, excludedImageId: null)
+            || HasCollision(ListBlueprint(data, blueprintId, blueprint.ImageTags), normalized, excludedImageId: imageId))
+        {
+            return new GalleryTagResult(null, Conflict: true);
+        }
+
+        await data.Blueprints.WriteAsync(blueprintId, blueprint with { ImageTags = BuildUpdatedTags(folder, blueprint.ImageTags, imageId, normalized) }, cancellationToken).ConfigureAwait(false);
+
+        return new GalleryTagResult(normalized, Conflict: false);
+    }
+
     /// <summary>Deletes <paramref name="imageId"/> from the global gallery and removes any tag assigned to it.</summary>
     public static async Task DeleteGlobalAsync(DataFolder data, string imageId, CancellationToken cancellationToken)
     {
@@ -513,6 +666,33 @@ public static class GalleryPictures
         {
             PictureFiles.Delete(CharacterFolderOf(data, characterId), imageId);
             data.Characters.NotifyChanged(characterId);
+        }
+    }
+
+    /// <summary>Deletes <paramref name="imageId"/> from <paramref name="blueprintId"/>'s gallery and removes any tag assigned to it.</summary>
+    public static async Task DeleteBlueprintAsync(DataFolder data, string blueprintId, string imageId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        DeleteBlueprint(data, blueprintId, imageId);
+
+        if (Slug.IsValidId(blueprintId)
+            && await data.Blueprints.ReadAsync(blueprintId, cancellationToken).ConfigureAwait(false) is Blueprint blueprint
+            && blueprint.ImageTags.Count > 0)
+        {
+            await data.Blueprints.WriteAsync(blueprintId, blueprint with { ImageTags = BuildUpdatedTags(BlueprintFolderOf(data, blueprintId), blueprint.ImageTags, imageId, null) }, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Deletes <paramref name="imageId"/> from <paramref name="blueprintId"/>'s gallery.</summary>
+    public static void DeleteBlueprint(DataFolder data, string blueprintId, string imageId)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        if (Slug.IsValidId(blueprintId) && Slug.IsValidId(imageId) && data.Blueprints.Exists(blueprintId))
+        {
+            PictureFiles.Delete(BlueprintFolderOf(data, blueprintId), imageId);
+            data.Blueprints.NotifyChanged(blueprintId);
         }
     }
 
@@ -687,17 +867,23 @@ public static class GalleryPictures
         return referenced;
     }
 
-    /// <summary>Resolves <paramref name="rawKey"/> against persisted character and global gallery tags and ids.</summary>
+    /// <summary>Resolves <paramref name="rawKey"/> against persisted character/blueprint and global gallery tags and ids.</summary>
     public static async Task<(string Key, string Path)?> ResolveAsync(DataFolder data, string? rawKey, string? characterId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(data);
 
         AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
-        Character? character = Slug.IsValidId(characterId)
-            ? await data.Characters.ReadAsync(characterId!, cancellationToken).ConfigureAwait(false)
-            : null;
+        IReadOnlyDictionary<string, string>? ownerTags = null;
 
-        return Resolve(data, rawKey, characterId, character?.ImageTags, settings.ImageTags);
+        if (Slug.IsValidId(characterId))
+        {
+            if (await data.Characters.ReadAsync(characterId!, cancellationToken).ConfigureAwait(false) is Character character)
+                ownerTags = character.ImageTags;
+            else if (await data.Blueprints.ReadAsync(characterId!, cancellationToken).ConfigureAwait(false) is Blueprint blueprint)
+                ownerTags = blueprint.ImageTags;
+        }
+
+        return Resolve(data, rawKey, characterId, ownerTags, settings.ImageTags);
     }
 
     /// <summary>Resolves a scoped, chat-media or bare gallery key/tag to its canonical key and file path.</summary>
@@ -739,12 +925,12 @@ public static class GalleryPictures
 
             var resolvedCharId = NormalizeLookupId(rawScope);
 
-            if (CharacterPathOf(data, resolvedCharId, candidate) is string charPath)
+            if (ScopedPathOf(data, resolvedCharId, candidate) is string charPath)
                 return ($"{resolvedCharId}.{candidate}", charPath);
 
             return string.Equals(resolvedCharId, characterId, StringComparison.Ordinal)
                 && FindImageIdByTag(characterTags, candidate) is string taggedCharId
-                && CharacterPathOf(data, resolvedCharId, taggedCharId) is string taggedCharPath
+                && ScopedPathOf(data, resolvedCharId, taggedCharId) is string taggedCharPath
                 ? ($"{resolvedCharId}.{taggedCharId}", taggedCharPath)
                 : null;
         }
@@ -754,12 +940,12 @@ public static class GalleryPictures
         if (!Slug.IsValidId(bareId))
             return null;
 
-        if (CharacterPathOf(data, characterId, bareId) is string openCharPath)
+        if (ScopedPathOf(data, characterId, bareId) is string openCharPath)
             return ($"{characterId}.{bareId}", openCharPath);
 
         if (characterId is not null
             && FindImageIdByTag(characterTags, bareId) is string charTaggedId
-            && CharacterPathOf(data, characterId, charTaggedId) is string charTaggedPath)
+            && ScopedPathOf(data, characterId, charTaggedId) is string charTaggedPath)
         {
             return ($"{characterId}.{charTaggedId}", charTaggedPath);
         }

@@ -27,6 +27,9 @@ internal sealed partial class ScenarioController : ShellController
     public const string CopyAction = "copy";
     public const string DeleteAction = "delete";
 
+    public const int MinOrder = -1000;
+    public const int MaxOrder = 10000;
+
     private readonly ActiveGenerations _activeGenerations = new();
     private readonly UINodeRuns _runs;
     private Action? _unsubscribeCatalog;
@@ -59,6 +62,9 @@ internal sealed partial class ScenarioController : ShellController
 
     [RecursiveMember]
     public partial bool ScenarioPinned { get; set; }
+
+    [RecursiveMember]
+    public partial int ScenarioOrder { get; set; }
 
     [RecursiveMember]
     public partial string TriggerKind { get; set; } = nameof(ScenarioTriggerKind.Manual);
@@ -226,6 +232,7 @@ internal sealed partial class ScenarioController : ShellController
         ScenarioId = chosen.Id;
         ScenarioEnabled = normalized.Enabled;
         ScenarioPinned = normalized.Pinned;
+        ScenarioOrder = Math.Clamp(normalized.Order, MinOrder, MaxOrder);
         TriggerKind = normalized.Trigger.Kind.ToString();
         GateEnabled = gate.Enabled;
         GateChance = Math.Clamp(gate.Chance, 1, ScenarioGate.DefaultChance);
@@ -357,10 +364,13 @@ internal sealed partial class ScenarioController : ShellController
         {
             Enabled = ScenarioEnabled,
             Pinned = ScenarioPinned,
+            Order = Math.Clamp(ScenarioOrder, MinOrder, MaxOrder),
             Trigger = new ScenarioTrigger { Kind = kind, Gate = gate }
         };
 
         await Data.Scenarios.WriteAsync(id, updated, cancellationToken).ConfigureAwait(false);
+        List<StoredDocument<Scenario>> ordered = ScenarioExecutor.Order((await Data.Scenarios.ListAsync(cancellationToken).ConfigureAwait(false)).Items);
+        Fill(ScenarioOptions, new DocumentListing<Scenario>(ordered, []));
     }
 
     [UICommand]

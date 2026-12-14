@@ -18,10 +18,13 @@ internal sealed partial class SchemaController : ShellController
     public const string CharacterNodePrefix = "character:";
     public const string PersonaNodePrefix = "persona:";
     public const string WorldNodePrefix = "world:";
+    public const string ProfileNodePrefix = "profile:";
+    public const string BlueprintNodePrefix = "blueprint:";
 
     private const string CharacterColor = "#006E64";
     private const string PersonaColor = "#503CB4";
     private const string WorldColor = "#2850A0";
+    private const string BlueprintColor = "#287828";
 
     private string _topology = string.Empty;
 
@@ -53,14 +56,19 @@ internal sealed partial class SchemaController : ShellController
             OpenCharacterId = null;
             ActivePersonaId = null;
             ActiveWorldId = null;
+            ActiveProfileId = null;
+            ActiveBlueprintId = null;
             return;
         }
 
         OpenCharacterId = chat.Character;
-        Character? character = chat.Character is string charId && Slug.IsValidId(charId) ? await Data.Characters.ReadAsync(charId, cancellationToken).ConfigureAwait(false) : null;
-        ActivePersonaId = ChatLibrary.ResolvePersonaId(Data, chat, character, settings.Persona);
+        Character? rawCharacter = chat.Character is string charId && Slug.IsValidId(charId) ? await Data.Characters.ReadAsync(charId, cancellationToken).ConfigureAwait(false) : null;
+        ResolvedChatBlueprint resolved = await BlueprintEngine.ResolveChatAsync(Data, chat, rawCharacter, AppName, cancellationToken).ConfigureAwait(false);
+        ActiveProfileId = resolved.ProfileId;
+        ActiveBlueprintId = resolved.BlueprintId;
+        ActivePersonaId = ChatLibrary.ResolvePersonaId(Data, chat, resolved.Character, settings.Persona);
         Persona? persona = ActivePersonaId is string personaId ? await Data.Personas.ReadAsync(personaId, cancellationToken).ConfigureAwait(false) : null;
-        var candidateWorld = character?.World ?? persona?.World;
+        var candidateWorld = resolved.Character?.World ?? persona?.World;
         ActiveWorldId = candidateWorld is not null && Slug.IsValidId(candidateWorld) && Data.Worlds.Exists(candidateWorld) ? candidateWorld : null;
     }
 
@@ -97,9 +105,14 @@ internal sealed partial class SchemaController : ShellController
         StoredDocument<World>[] worlds = [.. KnownWorlds.OrderBy(static item => item.Document.Name, StringComparer.CurrentCultureIgnoreCase)];
         StoredDocument<Persona>[] personas = [.. KnownPersonas.OrderBy(static item => item.Document.Name, StringComparer.CurrentCultureIgnoreCase)];
         StoredDocument<Character>[] characters = [.. KnownCharacters.OrderBy(static item => item.Document.Name, StringComparer.CurrentCultureIgnoreCase)];
+        StoredDocument<CharacterProfile>[] profiles = [.. KnownProfiles.OrderBy(static item => item.Document.Name, StringComparer.CurrentCultureIgnoreCase)];
+        StoredDocument<Blueprint>[] blueprints = [.. KnownBlueprints.OrderBy(static item => item.Document.Name, StringComparer.CurrentCultureIgnoreCase)];
+        HashSet<string> blueprintIds = [with(StringComparer.Ordinal), .. blueprints.Select(static stored => stored.Id)];
+        var defaultBlueprintId = blueprints.Length > 0 ? blueprints[0].Id : null;
 
         Dictionary<string, List<UIGraphLink>> worldLinks = [with(StringComparer.Ordinal)];
         Dictionary<string, List<UIGraphLink>> personaLinks = [with(StringComparer.Ordinal)];
+        Dictionary<string, List<UIGraphLink>> blueprintLinks = [with(StringComparer.Ordinal)];
 
         foreach (StoredDocument<Persona> stored in personas)
         {
@@ -122,11 +135,50 @@ internal sealed partial class SchemaController : ShellController
                 AddLink(personaLinks, effectivePersonaId, PersonaNodePrefix + effectivePersonaId, characterNodeId);
         }
 
+        foreach (StoredDocument<CharacterProfile> stored in profiles)
+        {
+            var profileNodeId = ProfileNodePrefix + stored.Id;
+            var profileBlueprintId = stored.Document.Blueprint is string bpId && blueprintIds.Contains(bpId)
+                ? bpId
+                : defaultBlueprintId;
+
+            if (profileBlueprintId is not null)
+                AddLink(blueprintLinks, profileBlueprintId, BlueprintNodePrefix + profileBlueprintId, profileNodeId);
+
+            if (stored.Document.World is string worldId && worldIds.Contains(worldId))
+                AddLink(worldLinks, worldId, WorldNodePrefix + worldId, profileNodeId);
+
+            var effectivePersonaId = stored.Document.Persona is string ownPersona && personaIds.Contains(ownPersona)
+                ? ownPersona
+                : defaultPersonaId;
+
+            if (effectivePersonaId is not null)
+                AddLink(personaLinks, effectivePersonaId, PersonaNodePrefix + effectivePersonaId, profileNodeId);
+        }
+
         var characterLabel = Context.Translate("chatai.schema.kind.character") ?? "Character";
         var personaLabel = Context.Translate("chatai.schema.kind.persona") ?? "Persona";
-        var activeBadge = Context.Translate("chatai.chats.active") ?? "active";
-        var defaultBadge = Context.Translate("chatai.chats.default") ?? "default";
-        List<UIGraphNode> desired = [with(worlds.Length + personas.Length + characters.Length)];
+        var profileLabel = Context.Translate("chatai.schema.kind.profile") ?? "Profile";
+        var activeBadge = Context.Translate("chatai.chats.active") ?? "Active";
+        var defaultBadge = Context.Translate("chatai.persona.default") ?? "Default";
+        List<UIGraphNode> desired = [with(worlds.Length + personas.Length + characters.Length + profiles.Length + blueprints.Length)];
+
+        foreach (StoredDocument<Blueprint> stored in blueprints)
+        {
+            var nodeId = BlueprintNodePrefix + stored.Id;
+            var slotCount = stored.Document.Categories.Count;
+            var blueprintKind = Context.Translate(UIPhrase.Of("chatai.schema.kind.blueprint", ("count", slotCount))) ?? $"Blueprint · {slotCount}";
+
+            desired.Add(new UIGraphNode(nodeId)
+            {
+                Title = stored.Document.Name,
+                Description = blueprintKind,
+                Icon = AppIcons.Outline(AppIcons.Blueprint),
+                Color = BlueprintColor,
+                BadgeTitle = string.Equals(stored.Id, ActiveBlueprintId, StringComparison.Ordinal) ? activeBadge : null,
+                Links = blueprintLinks.TryGetValue(stored.Id, out List<UIGraphLink>? links) ? [.. links] : []
+            });
+        }
 
         foreach (StoredDocument<World> stored in worlds)
         {
@@ -179,6 +231,22 @@ internal sealed partial class SchemaController : ShellController
                 Icon = AppIcons.Outline(AppIcons.Chats),
                 Color = CharacterColor,
                 BadgeTitle = string.Equals(stored.Id, OpenCharacterId, StringComparison.Ordinal) ? activeBadge : null,
+                Links = []
+            });
+        }
+
+        foreach (StoredDocument<CharacterProfile> stored in profiles)
+        {
+            var nodeId = ProfileNodePrefix + stored.Id;
+
+            desired.Add(new UIGraphNode(nodeId)
+            {
+                Title = stored.Document.Name,
+                Description = JoinKindAndTags(profileLabel, stored.Document.Tags),
+                Image = Pictures.ProfileAvatarOf(stored.Id),
+                Icon = AppIcons.Outline(AppIcons.Profile),
+                Color = BlueprintColor,
+                BadgeTitle = string.Equals(stored.Id, ActiveProfileId, StringComparison.Ordinal) ? activeBadge : null,
                 Links = []
             });
         }
@@ -244,11 +312,21 @@ internal sealed partial class SchemaController : ShellController
         if (string.IsNullOrWhiteSpace(nodeId))
             return UICommandResult.Ok([]);
 
+        if (nodeId.StartsWith(BlueprintNodePrefix, StringComparison.Ordinal))
+        {
+            var blueprintId = nodeId[BlueprintNodePrefix.Length..];
+
+            return string.IsNullOrEmpty(blueprintId)
+                ? UICommandResult.Ok([])
+                : UICommandResult.Ok([new NavigateEffect(AppRoutes.BlueprintOf(blueprintId))]);
+        }
+
         (TagScope scope, var id) = nodeId switch
         {
             _ when nodeId.StartsWith(CharacterNodePrefix, StringComparison.Ordinal) => (TagScope.Character, nodeId[CharacterNodePrefix.Length..]),
             _ when nodeId.StartsWith(PersonaNodePrefix, StringComparison.Ordinal) => (TagScope.Persona, nodeId[PersonaNodePrefix.Length..]),
             _ when nodeId.StartsWith(WorldNodePrefix, StringComparison.Ordinal) => (TagScope.World, nodeId[WorldNodePrefix.Length..]),
+            _ when nodeId.StartsWith(ProfileNodePrefix, StringComparison.Ordinal) => (TagScope.Profile, nodeId[ProfileNodePrefix.Length..]),
             _ => default
         };
 

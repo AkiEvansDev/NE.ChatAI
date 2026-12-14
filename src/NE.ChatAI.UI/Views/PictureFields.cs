@@ -13,7 +13,7 @@ internal static class PictureFields
     private const double PreviewColumnWidth = 480;
     private const double PreviewAvatarSize = 40;
 
-    public static StackPanelComponent Background<TSource>(string title, string hint, Expression<Func<TSource, PictureSlot>> slot, string save, string remove, Expression<Func<TSource, object?>>? author = null, Expression<Func<TSource, object?>>? avatar = null, string? dimSliderId = null)
+    public static StackPanelComponent Background<TSource>(string title, string hint, Expression<Func<TSource, PictureSlot>> slot, string save, string remove, Expression<Func<TSource, object?>>? author = null, Expression<Func<TSource, object?>>? avatar = null, string? dimSliderId = null, string? blurSliderId = null)
     {
         RecursivePath path = RecursivePath.FromExpression(slot);
         ImageInputComponent picker = new ImageInputComponent()
@@ -31,7 +31,7 @@ internal static class PictureFields
                     new TextComponent().SetTitle(title).AsCaption().Muted(),
                     new ContainerComponent()
                         .AddChild(picker.SetPlacement(1, 1, 24, 1))
-                        .AddChild(CreatePreview(path, picker, author, avatar, dimSliderId)
+                        .AddChild(CreatePreview(path, picker, author, avatar, dimSliderId, blurSliderId)
                             .ShownWhen(picker)
                             .SetPlacement(1, 1, 24, 1)
                         )
@@ -46,7 +46,7 @@ internal static class PictureFields
         );
     }
 
-    private static SurfaceComponent CreatePreview<TSource>(RecursivePath path, ImageInputComponent picker, Expression<Func<TSource, object?>>? author, Expression<Func<TSource, object?>>? avatar, string? dimSliderId)
+    private static SurfaceComponent CreatePreview<TSource>(RecursivePath path, ImageInputComponent picker, Expression<Func<TSource, object?>>? author, Expression<Func<TSource, object?>>? avatar, string? dimSliderId, string? blurSliderId)
     {
         ImageComponent avatarImage = new ImageComponent()
             .SetAltText("chatai.chat.avatar")
@@ -64,6 +64,7 @@ internal static class PictureFields
             .SetBackgroundImageFit(UIImageFit.Cover)
             .BindBackgroundImage(path.AppendProperty(nameof(PictureSlot.Value)))
             .BindBackgroundImageDim<ShellController>(static x => x.BackgroundDim)
+            .BindBackgroundImageBlur<ShellController>(static x => x.BackgroundBlur)
             .SetPadding(UIThickness.Symmetric(24, 0))
             .SetBorderRadius(UICornerRadius.Uniform(8))
             .SetHeight(UILayoutLength.Absolute(PreviewHeight))
@@ -71,7 +72,6 @@ internal static class PictureFields
             .SetClickable(true)
             .InteractOn(EventNames.Click, new OpenPickerEffect(picker))
             .SetContent(new ContainerComponent()
-                .BindBackground<ShellController>(static x => x.ChatSurface)
                 .SetPadding(UIThickness.Symmetric(16, 16))
                 .SetHeight(UILayoutLength.Fill())
                 .SetWidth(UILayoutLength.Fill())
@@ -101,6 +101,9 @@ internal static class PictureFields
 
         if (dimSliderId is not null)
             _ = surface.InteractCopyValue(dimSliderId, ISurfaceComponent.BackgroundImageDimProperty);
+
+        if (blurSliderId is not null)
+            _ = surface.InteractCopyValue(blurSliderId, ISurfaceComponent.BackgroundImageBlurProperty);
 
         return surface;
     }

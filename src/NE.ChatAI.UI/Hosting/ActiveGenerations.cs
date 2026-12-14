@@ -28,7 +28,7 @@ internal sealed class DataOriginCommandFilter : IUICommandFilter
 /// <summary>Tracks active chat turns across per-client runtimes so sibling routes refuse conflicting mutations while a reply or scenario streams.</summary>
 internal sealed class ChatActivity
 {
-    private sealed record ActiveTurn(string ChatId, string? CharacterId, string? PersonaId);
+    private sealed record ActiveTurn(string ChatId, string? CharacterId, string? PersonaId, string? ProfileId);
 
     private readonly Lock _lock = new();
     private readonly Dictionary<object, ActiveTurn> _turns = [];
@@ -42,13 +42,13 @@ internal sealed class ChatActivity
         }
     }
 
-    public void SetActive(object owner, string chatId, string? characterId, string? personaId)
+    public void SetActive(object owner, string chatId, string? characterId, string? personaId, string? profileId = null)
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentException.ThrowIfNullOrEmpty(chatId);
 
         lock (_lock)
-            _turns[owner] = new ActiveTurn(chatId, characterId, personaId);
+            _turns[owner] = new ActiveTurn(chatId, characterId, personaId, profileId);
     }
 
     public void Clear(object owner)
@@ -103,6 +103,23 @@ internal sealed class ChatActivity
             foreach (ActiveTurn turn in _turns.Values)
             {
                 if (string.Equals(turn.PersonaId, personaId, StringComparison.Ordinal))
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
+    public bool IsProfileGenerating(string? profileId)
+    {
+        if (string.IsNullOrEmpty(profileId))
+            return false;
+
+        lock (_lock)
+        {
+            foreach (ActiveTurn turn in _turns.Values)
+            {
+                if (string.Equals(turn.ProfileId, profileId, StringComparison.Ordinal))
                     return true;
             }
 

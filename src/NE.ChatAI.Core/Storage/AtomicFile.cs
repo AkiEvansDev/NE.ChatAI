@@ -9,6 +9,8 @@ namespace NE.ChatAI.Storage;
 public static class AtomicFile
 {
     public const string TemporaryExtension = ".tmp";
+    private const int MinWriteBufferSize = 4096;
+    private const int MaxWriteBufferSize = 65536;
 
     /// <summary>Reads <paramref name="path"/> while allowing concurrent atomic moves or deletes on Windows.</summary>
     public static async Task<byte[]> ReadBytesAsync(string path, CancellationToken cancellationToken)
@@ -50,7 +52,8 @@ public static class AtomicFile
 
         try
         {
-            FileStream stream = new(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous | FileOptions.WriteThrough);
+            var bufferSize = Math.Clamp(content.Length, MinWriteBufferSize, MaxWriteBufferSize);
+            FileStream stream = new(temporary, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize, FileOptions.Asynchronous | FileOptions.WriteThrough);
 
             await using (stream.ConfigureAwait(false))
             {

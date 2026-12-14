@@ -33,16 +33,20 @@ internal static class ScenarioCatalog
         typeof(PromptNode),
         typeof(PersonaNode),
         typeof(CharacterNode),
+        typeof(ProfileNode),
         typeof(WorldNode),
         typeof(MessagesNode),
         typeof(RecordNode),
         typeof(ReadDraftNode),
+        typeof(VisualNode),
         typeof(GalleryNode),
+        typeof(ChatStateNode),
         typeof(ContextNode),
         typeof(TriggerMatchNode),
         typeof(CueNode),
         typeof(CueMenuNode),
         typeof(CuePickNode),
+        typeof(MacrosNode),
         typeof(CollectorNode),
         typeof(ModelCallNode),
         typeof(ReplaceRecordNode),
@@ -145,6 +149,63 @@ internal sealed class CharacterNode : IGraphNode
     }
 }
 
+/// <summary>Reads the chat's active blueprint profile or snapshot and resolves any category or section macro key.</summary>
+[GraphNode(Key = NodeKey, Category = ScenarioCatalog.ChatCategory, Title = "Profile", Description = "The chat's active blueprint profile: its sheet, tags, and category/section values.", Icon = AppIcons.Profile, Color = ScenarioCatalog.InputColor, AlwaysRuns = true)]
+internal sealed class ProfileNode : IGraphNode
+{
+    public const string NodeKey = "chat.profile";
+
+    [GraphInput(Title = "Key", MaxLength = 80, Placeholder = "outfit or exposure", Description = "Blueprint category or sub-block macro key to read.")]
+    public string Key { get; set; } = string.Empty;
+
+    [GraphInput(Title = "Fallback", MaxLength = 120, Description = "Handed out as Value when Key is absent or empty.")]
+    public string Fallback { get; set; } = string.Empty;
+
+    [GraphOutput(Title = "Active")]
+    public bool Active { get; set; }
+
+    [GraphOutput(Title = "Name")]
+    public string Name { get; set; } = string.Empty;
+
+    [GraphOutput(Title = "Card")]
+    public string Card { get; set; } = string.Empty;
+
+    [GraphOutput(Title = "Text")]
+    public string Text { get; set; } = string.Empty;
+
+    [GraphOutput(Title = "Tags")]
+    public string[] Tags { get; set; } = [];
+
+    [GraphOutput(Title = "Value")]
+    public string Value { get; set; } = string.Empty;
+
+    [GraphOutput(Title = "Found")]
+    public bool Found { get; set; }
+
+    public void Execute(UINodeRunContext context)
+    {
+        ScenarioRunScope scope = ScenarioRunScope.From(context);
+        Active = scope.HasProfile;
+        Name = scope.HasProfile ? (scope.ProfileName.Length > 0 ? scope.ProfileName : scope.CharacterName) : string.Empty;
+        Card = scope.RawCardName.Length > 0 ? scope.RawCardName : scope.Character?.Name ?? scope.CharacterName;
+        Text = scope.TryLookupBlueprintMacro(BlueprintEngine.BlueprintMacro, out var sheet) ? sheet : string.Empty;
+        Tags = scope.ProfileTags.Count > 0 ? [.. scope.ProfileTags] : [];
+
+        var wanted = Key.Trim();
+
+        if (wanted.Length > 0 && scope.TryLookupBlueprintMacro(wanted, out var resolved) && !string.IsNullOrWhiteSpace(resolved))
+        {
+            Found = true;
+            Value = resolved;
+        }
+        else
+        {
+            Found = false;
+            Value = Fallback;
+        }
+    }
+}
+
 /// <summary>Reads the world the chat is played in: its overview, enabled articles, and tags.</summary>
 [GraphNode(Key = NodeKey, Category = ScenarioCatalog.ChatCategory, Title = "World", Description = "The chat's world: its overview, enabled articles, and tags.", Icon = UIGlyphs.Folder, Color = ScenarioCatalog.InputColor, AlwaysRuns = true)]
 internal sealed class WorldNode : IGraphNode
@@ -177,7 +238,7 @@ internal sealed class WorldNode : IGraphNode
         }
 
         IReadOnlyList<PromptMessage> history = ChatRecords.ProjectHistory(scope.Chat.Messages, scope.Chat.Records);
-        IReadOnlyList<WorldArticle> articles = WorldInfo.ArticlesOf(world, history, scope.PendingOutgoingDraft, scope.CharacterName, scope.UserName);
+        IReadOnlyList<WorldArticle> articles = WorldInfo.ArticlesOf(world, history, scope.PendingOutgoingDraft, scope.CharacterName, scope.UserName, scope.BlueprintMacros);
         var skipOverview = !string.IsNullOrWhiteSpace(world.Description) ? 1 : 0;
         var enabledTexts = new string[Math.Max(0, articles.Count - skipOverview)];
 
@@ -223,7 +284,7 @@ internal sealed class MessagesNode : IGraphNode
         ScenarioRunScope scope = ScenarioRunScope.From(context);
         (IReadOnlySet<string>? overwrittenTags, var beforeAnchorId) = scope.ResolveOverwrittenReplacements();
         ChatHistorySlice sliced = ChatRecords.Slice(scope.Chat.Messages, scope.Chat.Records, SkipStart, SkipEnd, Last, Raw, overwrittenTags, beforeAnchorId);
-        MessageSlice result = MessageSlice.From(sliced, scope.CharacterName, scope.UserName);
+        MessageSlice result = MessageSlice.From(sliced, scope.CharacterName, scope.UserName, scope.BlueprintMacros);
         scope.RememberSlice(context.NodeId, result);
         Slice = result;
         Text = result.Text;
@@ -287,6 +348,44 @@ internal sealed class ReadDraftNode : IGraphNode
     }
 }
 
+/// <summary>Reads the active timeline visual (<see cref="ChatVisualTarget.Stage"/> or <see cref="ChatVisualTarget.Background"/>) at the current turn.</summary>
+[GraphNode(Key = NodeKey, Category = ScenarioCatalog.ChatCategory, Title = "Visual", Description = "Reads the active stage picture or timeline background at the current turn.", Icon = AppIcons.Stage, Color = ScenarioCatalog.InputColor, AlwaysRuns = true)]
+internal sealed class VisualNode : IGraphNode
+{
+    public const string NodeKey = "chat.visual-state";
+
+    [GraphInput(Title = "Target")]
+    public ChatVisualTarget Target { get; set; } = ChatVisualTarget.Stage;
+
+    [GraphOutput(Title = "Active")]
+    public bool Active { get; set; }
+
+    [GraphOutput(Title = "Key")]
+    public string Key { get; set; } = string.Empty;
+
+    [GraphOutput(Title = "Image", Image = true)]
+    public string Image { get; set; } = string.Empty;
+
+    public void Execute(UINodeRunContext context)
+    {
+        ScenarioRunScope scope = ScenarioRunScope.From(context);
+        var key = ChatVisuals.ResolveActive(scope.Chat.Messages, scope.Chat.Visuals, Target);
+
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            Active = false;
+            Key = string.Empty;
+            Image = string.Empty;
+            return;
+        }
+
+        PictureContent? pictures = context.Services?.GetService(typeof(PictureContent)) as PictureContent;
+        Active = true;
+        Key = key;
+        Image = pictures?.VisualAddressOf(key, scope.GalleryOwnerId, scope.Character?.ImageTags, scope.Settings.ImageTags) ?? key;
+    }
+}
+
 /// <summary>Lists gallery image keys available to the chat and resolves a key to its served image address.</summary>
 [GraphNode(Key = NodeKey, Category = ScenarioCatalog.ChatCategory, Title = "Gallery", Description = "Lists available gallery keys and resolves a key to an image.", Icon = AppIcons.Gallery, Color = ScenarioCatalog.InputColor, AlwaysRuns = true)]
 internal sealed class GalleryNode : IGraphNode
@@ -320,15 +419,19 @@ internal sealed class GalleryNode : IGraphNode
     public void Execute(UINodeRunContext context)
     {
         ScenarioRunScope scope = ScenarioRunScope.From(context);
-        var charId = scope.Chat.Character;
+        var ownerScopeId = scope.GalleryOwnerId;
         List<string> keys = [];
 
-        if (IncludeCharacter && charId is not null)
+        if (IncludeCharacter)
         {
-            IReadOnlyList<GalleryImage> charImages = GalleryPictures.ListCharacter(scope.Data, charId, scope.Character?.ImageTags);
+            IReadOnlyList<GalleryImage> ownerImages = scope.Chat.Character is string charId
+                ? GalleryPictures.ListCharacter(scope.Data, charId, scope.Character?.ImageTags)
+                : scope.BlueprintId is string bpId
+                    ? GalleryPictures.ListBlueprint(scope.Data, bpId, scope.Character?.ImageTags)
+                    : [];
 
-            for (var i = 0; i < charImages.Count; i++)
-                keys.Add(charImages[i].CopyKey);
+            for (var i = 0; i < ownerImages.Count; i++)
+                keys.Add(ownerImages[i].CopyKey);
         }
 
         if (IncludeGlobal)
@@ -351,7 +454,7 @@ internal sealed class GalleryNode : IGraphNode
         (string Key, string Path)? resolved = GalleryPictures.Resolve(
             scope.Data,
             Key,
-            IncludeCharacter ? charId : null,
+            IncludeCharacter ? ownerScopeId : null,
             IncludeCharacter ? scope.Character?.ImageTags : null,
             IncludeGlobal ? scope.Settings.ImageTags : null
         );
@@ -363,7 +466,7 @@ internal sealed class GalleryNode : IGraphNode
         }
 
         PictureContent? pictures = context.Services?.GetService(typeof(PictureContent)) as PictureContent;
-        Image = pictures?.VisualAddressOf(resolvedKey, charId, scope.Character?.ImageTags, scope.Settings.ImageTags) ?? resolvedKey;
+        Image = pictures?.VisualAddressOf(resolvedKey, ownerScopeId, scope.Character?.ImageTags, scope.Settings.ImageTags) ?? resolvedKey;
         ResolvedKey = resolvedKey;
         Found = true;
     }
@@ -383,6 +486,45 @@ internal sealed class GalleryNode : IGraphNode
         return resolvedKey.StartsWith(GalleryPictures.GlobalScope + ".", StringComparison.Ordinal)
             ? IncludeGlobal
             : IncludeCharacter;
+    }
+}
+
+/// <summary>Reads high-level timeline metadata, execution trigger, and chat/global author's notes.</summary>
+[GraphNode(Key = NodeKey, Category = ScenarioCatalog.ChatCategory, Title = "Chat state", Description = "Reads turn and message counts, latest speaker role, active trigger, and author's notes.", Icon = AppIcons.Info, Color = ScenarioCatalog.InputColor, AlwaysRuns = true)]
+internal sealed class ChatStateNode : IGraphNode
+{
+    public const string NodeKey = "chat.state";
+
+    [GraphOutput(Title = "Turns", Description = "Player-submitted turns on the active branch (including an outgoing BeforeSend turn).")]
+    public int Turns { get; set; }
+
+    [GraphOutput(Title = "Messages", Description = "Total messages on the active timeline branch.")]
+    public int Messages { get; set; }
+
+    [GraphOutput(Title = "Last role", Description = "Role of the latest message (User, Character, System), or empty when none.")]
+    public string LastRole { get; set; } = string.Empty;
+
+    [GraphOutput(Title = "Trigger", Description = "Trigger executing this scenario (Manual, BeforeSend, BeforeReply, AfterReply).")]
+    public string Trigger { get; set; } = string.Empty;
+
+    [GraphOutput(Title = "Chat note", Description = "The open chat's own author's note.")]
+    public string ChatNote { get; set; } = string.Empty;
+
+    [GraphOutput(Title = "Global note", Description = "The application's global author's note from Generation settings.")]
+    public string GlobalNote { get; set; } = string.Empty;
+
+    public void Execute(UINodeRunContext context)
+    {
+        ScenarioRunScope scope = ScenarioRunScope.From(context);
+        var pendingOutgoingTurn = scope.PendingOutgoingDraft is not null && (scope.Chat.Messages.Count == 0 || scope.Chat.Messages[^1].Role != MessageRole.User) ? 1 : 0;
+        Turns = ChatRecords.CountUserTurns(scope.Chat.Messages) + pendingOutgoingTurn;
+        Messages = scope.Chat.Messages.Count;
+        LastRole = scope.Chat.Messages.Count > 0
+            ? (scope.Chat.Messages[^1].Current.Role ?? scope.Chat.Messages[^1].Role).ToString()
+            : string.Empty;
+        Trigger = scope.Trigger.Kind.ToString();
+        ChatNote = scope.Chat.AuthorsNote ?? string.Empty;
+        GlobalNote = scope.Settings.AuthorsNote ?? string.Empty;
     }
 }
 
@@ -466,7 +608,7 @@ internal sealed class TriggerMatchNode : IGraphNode
         List<string> texts = [with(projected.Count - start + 1)];
 
         for (var i = start; i < projected.Count; i++)
-            texts.Add(WorldInfo.ExpandMessageText(projected[i], scope.CharacterName, scope.UserName));
+            texts.Add(WorldInfo.ExpandMessageText(projected[i], scope.CharacterName, scope.UserName, scope.BlueprintMacros));
 
         if (scope.PendingOutgoingDraft is string pendingDraft)
             texts.Add(pendingDraft);
@@ -746,6 +888,22 @@ internal sealed class CuePickNode : IGraphNode
         => char.IsLetterOrDigit(ch) || ch is '-' or '_';
 }
 
+/// <summary>Expands <c>{{char}}</c>, <c>{{user}}</c>, <c>{{card}}</c>, <c>{{blueprint}}</c>, and active blueprint category/section macros in arbitrary text.</summary>
+[GraphNode(Key = NodeKey, Category = ScenarioCatalog.ChatCategory, Title = "Macros", Description = "Expands {{char}}, {{user}}, {{card}}, {{blueprint}}, and blueprint macros in text.", Icon = AppIcons.Prompt, Color = ScenarioCatalog.PromptColor)]
+internal sealed class MacrosNode : IGraphNode
+{
+    public const string NodeKey = "chat.macros";
+
+    [GraphInput(Title = "Template", MaxLines = 4, Placeholder = "{{char}} and {{user}}...", Description = "Text with {{char}}, {{user}}, {{card}}, {{blueprint}}, or blueprint macros.")]
+    public string Template { get; set; } = string.Empty;
+
+    [GraphOutput(Title = "Text")]
+    public string Text { get; set; } = string.Empty;
+
+    public void Execute(UINodeRunContext context)
+        => Text = string.IsNullOrEmpty(Template) ? string.Empty : Macros.Render(Template, ScenarioRunScope.From(context).EffectiveMacros);
+}
+
 /// <summary>Assembles prompt blocks from whatever chat inputs and trailing instruction are wired into it.</summary>
 [GraphNode(Key = NodeKey, Category = ScenarioCatalog.ChatCategory, Title = "Collector", Description = "Assembles prompt blocks from optional chat parts and a trailing instruction.", Icon = UIGlyphs.Merge, Color = ScenarioCatalog.PromptColor)]
 internal sealed class CollectorNode : IGraphNode
@@ -780,7 +938,6 @@ internal sealed class CollectorNode : IGraphNode
             ? null
             : Character.Character with
             {
-                SystemPrompt = string.IsNullOrWhiteSpace(Prompt) ? null : Character.Character.SystemPrompt,
                 PostHistoryInstructions = null,
                 AuthorsNote = null,
                 ExampleMessages = string.Empty
@@ -798,6 +955,7 @@ internal sealed class CollectorNode : IGraphNode
             Prompt = hasTopContent ? activePrompt : activePrompt with { ChatStart = string.Empty },
             Character = cleanCharacter,
             CharacterName = Character?.Name ?? scope.CharacterName,
+            ExtraMacros = scope.BlueprintMacros,
             Persona = Persona?.Persona,
             UserName = Persona?.Name ?? scope.UserName,
             Lore = World?.Articles ?? [],
@@ -1271,6 +1429,9 @@ internal sealed class InsertRecordNode : IGraphNode
     [GraphInput(Title = "One turn", Description = "Sends this record only while its anchor message is the very last message of the history.")]
     public bool OneTurn { get; set; }
 
+    [GraphInput(Title = "Clear", Description = "Clears any active record with this Tag from this turn onward.")]
+    public bool Clear { get; set; }
+
     [GraphInput(Title = "Ignore empty", Description = "Skips silently instead of failing when Text is blank.")]
     public bool IgnoreEmpty { get; set; }
 
@@ -1280,6 +1441,37 @@ internal sealed class InsertRecordNode : IGraphNode
 
         if (!scope.ShouldRunAction(context, When))
             return;
+
+        if (Clear)
+        {
+            var clearTag = Tag.Trim();
+
+            if (clearTag.Length == 0)
+                throw new UINodeFailureException("Tag is required when clearing a record.");
+
+            var clearAfterId = Slice?.LastMessageId
+                ?? (scope.Chat.Messages.Count > 0 ? scope.Chat.Messages[^1].Id : null)
+                ?? throw new UINodeFailureException("The chat has no messages to clear a record after.");
+
+            if (!scope.CommitToChat)
+            {
+                context.Log($"Preview: would clear tag '{clearTag}' after '{clearAfterId}'.");
+                return;
+            }
+
+            (var clearGenId, _) = scope.ResolveSourceGeneration(context.NodeId);
+            scope.StageRecord(new ChatRecord
+            {
+                Id = ChatLibrary.NewMessageId(),
+                Scenario = scope.ScenarioId,
+                Tag = clearTag,
+                After = clearAfterId,
+                Cleared = true,
+                Generation = clearGenId,
+                OneTurn = OneTurn
+            });
+            return;
+        }
 
         var cleaned = Text.Trim();
 
@@ -1430,8 +1622,8 @@ internal sealed class SetVisualNode : IGraphNode
 
         PictureContent? pictures = context.Services?.GetService(typeof(PictureContent)) as PictureContent;
         (string Key, bool IsPreview)? resolved = pictures is not null
-            ? pictures.TryResolveVisualKey(Image, scope.Chat.Character, scope.Character?.ImageTags, scope.Settings.ImageTags)
-            : GalleryPictures.Resolve(scope.Data, Image, scope.Chat.Character, scope.Character?.ImageTags, scope.Settings.ImageTags) is (var fallbackKey, _) ? (fallbackKey, false) : null;
+            ? pictures.TryResolveVisualKey(Image, scope.GalleryOwnerId, scope.Character?.ImageTags, scope.Settings.ImageTags)
+            : GalleryPictures.Resolve(scope.Data, Image, scope.GalleryOwnerId, scope.Character?.ImageTags, scope.Settings.ImageTags) is (var fallbackKey, _) ? (fallbackKey, false) : null;
 
         if (resolved is not (var resolvedKey, var isPreview))
         {

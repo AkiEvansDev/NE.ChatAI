@@ -69,7 +69,15 @@ internal static class TagBadges
     {
         ArgumentNullException.ThrowIfNull(colors);
 
-        return new OptionItem { Id = tag, IsContent = true, BadgeTitle = tag, BadgeVariant = UIBadgeVariant.Surface, BadgeTitleType = UITextAppearance.Caption, BadgeColor = colors.TryGetValue(tag, out UIThemeColor color) ? color : null };
+        return new OptionItem
+        {
+            Id = tag,
+            IsContent = true,
+            BadgeTitle = tag,
+            BadgeVariant = UIBadgeVariant.Surface,
+            BadgeTitleType = UITextAppearance.Caption,
+            BadgeColor = colors.TryGetValue(tag, out UIThemeColor color) ? color : null
+        };
     }
 
     public static void Fill(RecursiveCollection<TagBadge> badges, IEnumerable<string> tags, IReadOnlyDictionary<string, UIThemeColor> colors)

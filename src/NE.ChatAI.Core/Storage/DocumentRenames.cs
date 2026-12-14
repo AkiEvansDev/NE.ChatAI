@@ -22,8 +22,11 @@ public static class DocumentRenames
     {
         ArgumentNullException.ThrowIfNull(data);
 
+        await data.MigrateLegacyBlueprintsAsync(cancellationToken).ConfigureAwait(false);
+        await SyncStoreAsync(data.Blueprints, (id, doc, ct) => SaveBlueprintAsync(data, id, doc, ct), cancellationToken).ConfigureAwait(false);
         await SyncStoreAsync(data.Worlds, (id, doc, ct) => SaveWorldAsync(data, id, doc, ct), cancellationToken).ConfigureAwait(false);
         await SyncStoreAsync(data.Personas, (id, doc, ct) => SavePersonaAsync(data, id, doc, ct), cancellationToken).ConfigureAwait(false);
+        await SyncStoreAsync(data.Profiles, (id, doc, ct) => SaveProfileAsync(data, id, doc, ct), cancellationToken).ConfigureAwait(false);
         await SyncStoreAsync(data.Characters, (id, doc, ct) => SaveCharacterAsync(data, id, doc, ct), cancellationToken).ConfigureAwait(false);
         await SyncStoreAsync(data.ModelFormats, (id, doc, ct) => SaveFormatAsync(data, id, doc, ct), cancellationToken).ConfigureAwait(false);
         await SyncStoreAsync(data.SystemPrompts, (id, doc, ct) => SaveSystemPromptAsync(data, id, doc, ct), cancellationToken).ConfigureAwait(false);
@@ -47,7 +50,7 @@ public static class DocumentRenames
         }
     }
 
-    /// <summary>Saves a world, renaming its folder and updating character/persona world references when its name slug changed.</summary>
+    /// <summary>Saves a world, renaming its folder and updating character, persona, and profile world references when its name slug changed.</summary>
     public static async Task<string> SaveWorldAsync(DataFolder data, string id, World world, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(data);
@@ -76,12 +79,22 @@ public static class DocumentRenames
                 if (string.Equals(stored.Document.World, id, StringComparison.Ordinal))
                     await data.Personas.WriteAsync(stored.Id, stored.Document with { World = newId }, cancellationToken).ConfigureAwait(false);
             }
+
+            DocumentListing<CharacterProfile> profiles = await data.Profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+
+            for (var i = 0; i < profiles.Items.Count; i++)
+            {
+                StoredDocument<CharacterProfile> stored = profiles.Items[i];
+
+                if (string.Equals(stored.Document.World, id, StringComparison.Ordinal))
+                    await data.Profiles.WriteAsync(stored.Id, stored.Document with { World = newId }, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         return newId;
     }
 
-    /// <summary>Saves a persona, renaming its folder and updating default, character and chat persona references when its name slug changed.</summary>
+    /// <summary>Saves a persona, renaming its folder and updating default, character, profile, and chat persona references when its name slug changed.</summary>
     public static async Task<string> SavePersonaAsync(DataFolder data, string id, Persona persona, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(data);
@@ -106,6 +119,16 @@ public static class DocumentRenames
                     await data.Characters.WriteAsync(stored.Id, stored.Document with { Persona = newId }, cancellationToken).ConfigureAwait(false);
             }
 
+            DocumentListing<CharacterProfile> profiles = await data.Profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+
+            for (var i = 0; i < profiles.Items.Count; i++)
+            {
+                StoredDocument<CharacterProfile> stored = profiles.Items[i];
+
+                if (string.Equals(stored.Document.Persona, id, StringComparison.Ordinal))
+                    await data.Profiles.WriteAsync(stored.Id, stored.Document with { Persona = newId }, cancellationToken).ConfigureAwait(false);
+            }
+
             DocumentListing<Chat> chats = await data.Chats.ListAsync(cancellationToken).ConfigureAwait(false);
 
             for (var i = 0; i < chats.Items.Count; i++)
@@ -114,6 +137,57 @@ public static class DocumentRenames
 
                 if (string.Equals(stored.Document.Persona, id, StringComparison.Ordinal))
                     await data.Chats.WriteAsync(stored.Id, stored.Document with { Persona = newId }, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return newId;
+    }
+
+    /// <summary>Saves a blueprint, renaming its folder and updating profile, chat visual, and scenario gallery references when its name slug changed.</summary>
+    public static async Task<string> SaveBlueprintAsync(DataFolder data, string id, Blueprint blueprint, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(blueprint);
+
+        var newId = await data.Blueprints.WriteRenamedAsync(id, blueprint, cancellationToken).ConfigureAwait(false);
+
+        if (!string.Equals(newId, id, StringComparison.Ordinal))
+        {
+            DocumentListing<CharacterProfile> profiles = await data.Profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+
+            for (var i = 0; i < profiles.Items.Count; i++)
+            {
+                StoredDocument<CharacterProfile> stored = profiles.Items[i];
+
+                if (string.Equals(stored.Document.Blueprint, id, StringComparison.Ordinal))
+                    await data.Profiles.WriteAsync(stored.Id, stored.Document with { Blueprint = newId }, cancellationToken).ConfigureAwait(false);
+            }
+
+            await UpdateChatsForCharacterAsync(data, id, newId, cancellationToken).ConfigureAwait(false);
+            await UpdateScenarioStringValuesAsync(data, null, id + ".", newId + ".", prefixMatch: true, cancellationToken).ConfigureAwait(false);
+        }
+
+        return newId;
+    }
+
+    /// <summary>Saves a blueprint profile, renaming its folder and updating linked chat references when its name slug changed.</summary>
+    public static async Task<string> SaveProfileAsync(DataFolder data, string id, CharacterProfile profile, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(profile);
+
+        var newId = await data.Profiles.WriteRenamedAsync(id, profile, cancellationToken).ConfigureAwait(false);
+
+        if (!string.Equals(newId, id, StringComparison.Ordinal))
+        {
+            DocumentListing<Chat> chats = await data.Chats.ListAsync(cancellationToken).ConfigureAwait(false);
+
+            for (var i = 0; i < chats.Items.Count; i++)
+            {
+                StoredDocument<Chat> stored = chats.Items[i];
+
+                if (string.Equals(stored.Document.Profile, id, StringComparison.Ordinal))
+                    await data.Chats.WriteAsync(stored.Id, stored.Document with { Profile = newId }, cancellationToken).ConfigureAwait(false);
             }
         }
 

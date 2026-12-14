@@ -123,7 +123,6 @@ public static class CharacterCards
             ExampleMessages = (JsonValues.String(data, "mes_example") ?? string.Empty).TrimEnd('\r', '\n'),
             FirstMessages = firstMessages,
             // A card's own prompts are trimmed as SillyTavern trims them, so one of spaces alone is none.
-            SystemPrompt = JsonValues.NullIfEmpty(JsonValues.String(data, "system_prompt")?.Trim()),
             PostHistoryInstructions = JsonValues.NullIfEmpty(JsonValues.String(data, "post_history_instructions")?.Trim())
         };
     }

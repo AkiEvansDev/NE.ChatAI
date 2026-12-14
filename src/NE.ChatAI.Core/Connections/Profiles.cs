@@ -83,6 +83,8 @@ public static class Profiles
     {
         ArgumentNullException.ThrowIfNull(data);
 
+        await data.MigrateLegacyBlueprintsAsync(cancellationToken).ConfigureAwait(false);
+
         if ((await data.Connections.ListAsync(cancellationToken).ConfigureAwait(false)).Items.Count > 0)
         {
             await MoveSystemPromptsOutAsync(data, cancellationToken).ConfigureAwait(false);

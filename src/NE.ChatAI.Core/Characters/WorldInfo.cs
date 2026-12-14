@@ -31,14 +31,14 @@ public static class WorldInfo
         => ArticlesOf(world, [], null, null, null);
 
     /// <summary>Resolves the world's overview, constant articles, and articles triggered across the recent <see cref="World.ScanDepth"/> messages or cascading waves.</summary>
-    public static IReadOnlyList<WorldArticle> ArticlesOf(World? world, IReadOnlyList<PromptMessage> history, string? continuation = null, string? characterName = null, string? userName = null)
+    public static IReadOnlyList<WorldArticle> ArticlesOf(World? world, IReadOnlyList<PromptMessage> history, string? continuation = null, string? characterName = null, string? userName = null, IReadOnlyDictionary<string, string>? extraMacros = null)
     {
         ArgumentNullException.ThrowIfNull(history);
 
         if (world is null)
             return [];
 
-        IReadOnlyDictionary<string, string>? names = BuildNames(characterName, userName);
+        IReadOnlyDictionary<string, string>? names = BuildNames(characterName, userName, extraMacros);
         var count = world.Articles.Count;
         var active = new bool[count];
         List<TriggeredCandidate>? candidates = null;
@@ -79,14 +79,24 @@ public static class WorldInfo
         return articles;
     }
 
-    private static Dictionary<string, string>? BuildNames(string? characterName, string? userName)
-        => characterName is null && userName is null
-            ? null
-            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["char"] = characterName ?? string.Empty,
-                ["user"] = userName ?? string.Empty
-            };
+    private static Dictionary<string, string>? BuildNames(string? characterName, string? userName, IReadOnlyDictionary<string, string>? extraMacros = null)
+    {
+        if (characterName is null && userName is null && (extraMacros is null || extraMacros.Count == 0))
+            return null;
+
+        Dictionary<string, string> names = [with(StringComparer.OrdinalIgnoreCase)];
+
+        if (extraMacros is not null)
+        {
+            foreach (KeyValuePair<string, string> pair in extraMacros)
+                names[pair.Key] = pair.Value;
+        }
+
+        names["char"] = characterName ?? string.Empty;
+        names["user"] = userName ?? string.Empty;
+
+        return names;
+    }
 
     private static ParsedTriggers ParseTriggers(IReadOnlyList<string> rawTriggers)
     {
@@ -173,11 +183,11 @@ public static class WorldInfo
         => message.ExpandMacros ? ExpandText(message.Text, names) : message.Text;
 
     /// <summary>Returns <paramref name="message"/>'s text as scanned by trigger matchers, expanding <c>{{char}}</c> and <c>{{user}}</c> when <see cref="PromptMessage.ExpandMacros"/> is set.</summary>
-    public static string ExpandMessageText(PromptMessage message, string? characterName, string? userName)
+    public static string ExpandMessageText(PromptMessage message, string? characterName, string? userName, IReadOnlyDictionary<string, string>? extraMacros = null)
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        return ExpandMessage(message, BuildNames(characterName, userName));
+        return ExpandMessage(message, BuildNames(characterName, userName, extraMacros));
     }
 
     private static void ActivateTriggered(List<TriggeredCandidate> candidates, bool[] active, string[] initialTexts)

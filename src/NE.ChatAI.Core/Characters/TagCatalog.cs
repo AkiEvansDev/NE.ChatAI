@@ -8,12 +8,13 @@ using NE.ChatAI.Storage;
 
 namespace NE.ChatAI.Characters;
 
-/// <summary>Which kind of card a set of tags belongs to; each kind keeps its own tags apart from the others.</summary>
+/// <summary>Which kind of card a set of tags belongs to; characters and profiles share one tag set, while personas and worlds keep their own.</summary>
 public enum TagScope
 {
     Character,
     Persona,
-    World
+    World,
+    Profile
 }
 
 /// <summary>A tag known to the application: its name and its colour, written as the UI writes one; none, and it is drawn plain.</summary>
@@ -42,12 +43,12 @@ public static class TagCatalog
         return [.. known.Values.OrderBy(static tag => tag.Name, StringComparer.CurrentCultureIgnoreCase)];
     }
 
-    private static Task<IReadOnlyList<string>> CarriedAsync(DataFolder data, TagScope scope, CancellationToken cancellationToken)
+    private static async Task<IReadOnlyList<string>> CarriedAsync(DataFolder data, TagScope scope, CancellationToken cancellationToken)
         => scope switch
         {
-            TagScope.Persona => TagsOfAsync(data.Personas, cancellationToken),
-            TagScope.World => TagsOfAsync(data.Worlds, cancellationToken),
-            _ => TagsOfAsync(data.Characters, cancellationToken)
+            TagScope.Persona => await TagsOfAsync(data.Personas, cancellationToken).ConfigureAwait(false),
+            TagScope.World => await TagsOfAsync(data.Worlds, cancellationToken).ConfigureAwait(false),
+            _ => [.. await TagsOfAsync(data.Characters, cancellationToken).ConfigureAwait(false), .. await TagsOfAsync(data.Profiles, cancellationToken).ConfigureAwait(false)]
         };
 
     private static async Task<IReadOnlyList<string>> TagsOfAsync<T>(DocumentStore<T> store, CancellationToken cancellationToken) where T : Card
@@ -134,13 +135,26 @@ public static class TagCatalog
         return true;
     }
 
-    private static Task RetagScopeAsync(DataFolder data, TagScope scope, string from, string? to, CancellationToken cancellationToken)
-        => scope switch
+    private static async Task RetagScopeAsync(DataFolder data, TagScope scope, string from, string? to, CancellationToken cancellationToken)
+    {
+        switch (scope)
         {
-            TagScope.Persona => RetagAsync(data.Personas, from, to, cancellationToken),
-            TagScope.World => RetagAsync(data.Worlds, from, to, cancellationToken),
-            _ => RetagAsync(data.Characters, from, to, cancellationToken)
-        };
+            case TagScope.Persona:
+                await RetagAsync(data.Personas, from, to, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case TagScope.World:
+                await RetagAsync(data.Worlds, from, to, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case TagScope.Profile:
+            case TagScope.Character:
+            default:
+                await RetagAsync(data.Characters, from, to, cancellationToken).ConfigureAwait(false);
+                await RetagAsync(data.Profiles, from, to, cancellationToken).ConfigureAwait(false);
+                break;
+        }
+    }
 
     private static async Task RetagAsync<T>(DocumentStore<T> store, string from, string? to, CancellationToken cancellationToken) where T : Card
     {

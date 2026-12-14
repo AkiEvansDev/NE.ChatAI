@@ -114,11 +114,20 @@ internal static class ScenarioExecutor
     {
         AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
         ActiveProfile? activeProfile = await Profiles.LoadActiveAsync(data, cancellationToken).ConfigureAwait(false);
-        Character? character = chat.Character is string characterId && Slug.IsValidId(characterId) ? await data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false) : null;
+        Character? rawCharacter = chat.Character is string characterId && Slug.IsValidId(characterId) ? await data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false) : null;
+        CharacterProfile? liveProfile = chat.Profile is string profId && Slug.IsValidId(profId) ? await data.Profiles.ReadAsync(profId, cancellationToken).ConfigureAwait(false) : null;
+        ResolvedChatBlueprint blueprintResolution = await BlueprintEngine.ResolveChatAsync(data, chat, rawCharacter, Controllers.ShellController.AppName, cancellationToken).ConfigureAwait(false);
+        var hasProfile = liveProfile is not null;
+        var profileName = !string.IsNullOrWhiteSpace(liveProfile?.Name) ? liveProfile.Name.Trim() : string.Empty;
+        IReadOnlyList<string> profileTags = liveProfile?.Tags ?? [];
+        var rawCardName = blueprintResolution.Macros.TryGetValue(BlueprintEngine.CardMacro, out var cardMacro) && !string.IsNullOrWhiteSpace(cardMacro)
+            ? cardMacro
+            : !string.IsNullOrWhiteSpace(rawCharacter?.Name) ? rawCharacter.Name : Controllers.ShellController.AppName;
+        Character? character = blueprintResolution.Character;
         var personaId = ChatLibrary.ResolvePersonaId(data, chat, character, settings.Persona);
         Persona? persona = personaId is not null ? await data.Personas.ReadAsync(personaId, cancellationToken).ConfigureAwait(false) : null;
         World? world = await WorldInfo.OfAsync(data, character, persona, cancellationToken).ConfigureAwait(false);
-        var characterName = string.IsNullOrWhiteSpace(character?.Name) ? Controllers.ShellController.AppName : character.Name;
+        var characterName = blueprintResolution.CharacterName;
         var userName = string.IsNullOrWhiteSpace(persona?.Name) ? "User" : persona.Name;
 
         IReadOnlyList<StoredDocument<ConnectionProfile>> connections = (await data.Connections.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
@@ -135,7 +144,7 @@ internal static class ScenarioExecutor
 
         IReadOnlyList<StoredDocument<SamplerPreset>> samplers = (await data.Samplers.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
 
-        return new ScenarioEnvironment(settings, activeProfile, resolvedProfiles, samplers, character, persona, world, characterName, userName);
+        return new ScenarioEnvironment(settings, activeProfile, resolvedProfiles, samplers, character, persona, world, characterName, rawCardName, blueprintResolution.ProfileId, blueprintResolution.BlueprintId, hasProfile, profileName, profileTags, userName, blueprintResolution.Macros);
     }
 
     private static ScenarioRunScope CreateScopeFromEnvironment(IServiceProvider services, DataFolder data, ModelClients clients, ScenarioEnvironment environment, Chat chat, string scenarioId, string scenarioName, UINodeDocument document, bool commitToChat, ActiveGenerations? activeGenerations, Func<string, string, string, string, ValueTask>? onStreamChunkAsync, string initialDraft, Func<string, ValueTask>? onDraftChunkAsync, string? chatId, bool bypassGates, Chat? preTurnChat, Func<int, int>? randomNext, ScenarioTrigger trigger)
@@ -154,6 +163,13 @@ internal static class ScenarioExecutor
             Persona = environment.Persona,
             World = environment.World,
             CharacterName = environment.CharacterName,
+            RawCardName = environment.RawCardName,
+            ProfileId = environment.ProfileId,
+            BlueprintId = environment.BlueprintId,
+            HasProfile = environment.HasProfile,
+            ProfileName = environment.ProfileName,
+            ProfileTags = environment.ProfileTags,
+            BlueprintMacros = environment.BlueprintMacros,
             UserName = environment.UserName,
             ScenarioId = scenarioId,
             ScenarioName = scenarioName,
@@ -317,5 +333,5 @@ internal static class ScenarioExecutor
         return (chat, draft);
     }
 
-    private sealed record ScenarioEnvironment(AppSettings Settings, ActiveProfile? ActiveProfile, IReadOnlyList<(string Id, ActiveProfile Profile)> Profiles, IReadOnlyList<StoredDocument<SamplerPreset>> Samplers, Character? Character, Persona? Persona, World? World, string CharacterName, string UserName);
+    private sealed record ScenarioEnvironment(AppSettings Settings, ActiveProfile? ActiveProfile, IReadOnlyList<(string Id, ActiveProfile Profile)> Profiles, IReadOnlyList<StoredDocument<SamplerPreset>> Samplers, Character? Character, Persona? Persona, World? World, string CharacterName, string RawCardName, string? ProfileId, string? BlueprintId, bool HasProfile, string ProfileName, IReadOnlyList<string> ProfileTags, string UserName, IReadOnlyDictionary<string, string> BlueprintMacros);
 }

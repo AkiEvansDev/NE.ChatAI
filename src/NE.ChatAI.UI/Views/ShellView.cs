@@ -100,6 +100,7 @@ internal abstract class ShellView : UIViewBase
                         .SetLineSpacing(4)
                         .AddChild(CreateDrawerNavButton("chatai.nav.settings", AppIcons.Settings, AppRoutes.Settings))
                         .AddChild(CreateDrawerNavButton("chatai.nav.scenarios", AppIcons.Scenarios, AppRoutes.Scenarios))
+                        .AddChild(CreateDrawerNavButton("chatai.nav.blueprint", AppIcons.Blueprint, AppRoutes.Blueprint))
                         .AddChild(CreateDrawerNavButton("chatai.nav.plugins", AppIcons.Plugins, AppRoutes.Plugins)),
                     pinnable: true
                 )
@@ -120,11 +121,12 @@ internal abstract class ShellView : UIViewBase
                 ChatsPanelId,
                 UISide.Right,
                 ChatsPanel.CreateHeading(),
-                subheader: null,
+                subheader: ChatsPanel.CreateSubheader(),
                 ChatsPanel.CreateBody(),
                 footer: null,
                 pinnable: true,
                 ChatsPanel.CreateActions()
             )
+            .SetWidth(UIResponsive<UILayoutLength>.Create(UILayoutLength.Absolute(360), md: UILayoutLength.Absolute(432)))
             .OnDrawerOpen(nameof(ShellController.LoadChatsPanelAsync));
 }

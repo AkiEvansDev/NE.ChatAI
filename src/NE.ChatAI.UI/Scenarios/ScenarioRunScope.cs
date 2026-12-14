@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Net.Http;
@@ -94,6 +95,69 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
 
     public required string CharacterName { get; init; }
 
+    public string RawCardName { get; init; } = string.Empty;
+
+    public string? ProfileId { get; init; }
+
+    public string? BlueprintId { get; init; }
+
+    public string? GalleryOwnerId => Chat.Character ?? BlueprintId;
+
+    public bool HasProfile { get; init; }
+
+    public string ProfileName { get; init; } = string.Empty;
+
+    public IReadOnlyList<string> ProfileTags { get; init; } = [];
+
+    public IReadOnlyDictionary<string, string>? BlueprintMacros { get; init; }
+
+    public FrozenDictionary<string, string> EffectiveMacros => field ??= BuildEffectiveMacros();
+
+    private FrozenDictionary<string, string> BuildEffectiveMacros()
+    {
+        Dictionary<string, string> map = [with(StringComparer.OrdinalIgnoreCase)];
+
+        if (BlueprintMacros is not null)
+        {
+            foreach (KeyValuePair<string, string> pair in BlueprintMacros)
+                map[pair.Key] = pair.Value;
+        }
+
+        map["char"] = CharacterName;
+        map["user"] = UserName;
+        _ = map.TryAdd(BlueprintEngine.CardMacro, RawCardName.Length > 0 ? RawCardName : Character?.Name ?? CharacterName);
+        _ = map.TryAdd(BlueprintEngine.BlueprintMacro, string.Empty);
+
+        return map.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public bool TryLookupBlueprintMacro(string key, out string value)
+    {
+        value = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(key) || BlueprintMacros is not { Count: > 0 } macros)
+            return false;
+
+        var trimmed = key.Trim();
+
+        if (macros.TryGetValue(trimmed, out var direct) && direct is not null)
+        {
+            value = direct;
+            return true;
+        }
+
+        foreach (KeyValuePair<string, string> pair in macros)
+        {
+            if (string.Equals(pair.Key, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                value = pair.Value;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public required string UserName { get; init; }
 
     public required string ScenarioId { get; init; }
@@ -135,9 +199,15 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
 
     string? IScenarioContext.CharacterId => Chat.Character;
 
+    string? IScenarioContext.ProfileId => ProfileId;
+
+    string IScenarioContext.Trigger => Trigger.Kind.ToString();
+
     bool IScenarioContext.IsPreview => !CommitToChat;
 
     string IScenarioContext.Draft => InitialDraft;
+
+    IReadOnlyDictionary<string, string> IScenarioContext.Macros => EffectiveMacros;
 
     public object? GetService(Type serviceType)
     {
@@ -730,6 +800,9 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
 
                 if (string.Equals(target.Type, ReplaceRecordNode.NodeKey, StringComparison.Ordinal) || string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal))
                 {
+                    if (string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal) && ScenarioDependencies.ReadBool(target, nameof(InsertRecordNode.Clear)))
+                        continue;
+
                     if (string.Equals(target.Type, InsertRecordNode.NodeKey, StringComparison.Ordinal) && FindSliceAnchorForWriter(target.Id) is string sliceEnd)
                         return sliceEnd;
 
@@ -941,8 +1014,9 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
             Character = Character,
             CharacterName = CharacterName,
             UserName = UserName,
+            ExtraMacros = BlueprintMacros,
             Persona = Persona,
-            Lore = WorldInfo.ArticlesOf(World, projectedHistory, null, CharacterName, UserName),
+            Lore = WorldInfo.ArticlesOf(World, projectedHistory, null, CharacterName, UserName, BlueprintMacros),
             AuthorsNotes = [Settings.AuthorsNote, Character?.AuthorsNote, chat.AuthorsNote],
             NotePlacement = Settings.AuthorsNotePlacement,
             History = projectedHistory

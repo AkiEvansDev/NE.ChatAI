@@ -11,26 +11,40 @@ using NE.ChatAI.Storage;
 namespace NE.ChatAI.Chats;
 
 /// <summary>A chat as a list shows it: its name, optional custom title, character, persona override, character's tags, and last message.</summary>
-public sealed record ChatSummary(string Id, string Name, string? Title, string? CharacterId, string? PersonaId, string CharacterName, IReadOnlyList<string> Tags, DateTimeOffset LastAt, string LastText, bool LastIsGreeting = false);
+public sealed record ChatSummary(string Id, string Name, string? Title, string? CharacterId, string? PersonaId, string CharacterName, IReadOnlyList<string> Tags, DateTimeOffset LastAt, string LastText, bool LastIsGreeting = false, string? ProfileId = null, string? ProfileName = null);
 
 /// <summary>The chats in the data folder: listed newest first, started with a character, and their messages kept.</summary>
 public sealed class ChatLibrary(DataFolder data, TimeProvider time)
 {
-    private sealed record CachedRawSummary(long LastWriteTicks, long Length, long ClearEpoch, long ItemEpoch, string Name, string? Title, string? CharacterId, string? PersonaId, DateTimeOffset LastAt, string LastText, bool LastIsGreeting);
+    private sealed record CachedRawSummary(long LastWriteTicks, long Length, long ClearEpoch, long ItemEpoch, string Name, string? Title, string? CharacterId, string? PersonaId, string? ProfileId, string? ProfileName, DateTimeOffset LastAt, string LastText, bool LastIsGreeting);
 
     private readonly Lock _summaryLock = new();
     private readonly Dictionary<string, CachedRawSummary> _summaries = [with(StringComparer.Ordinal)];
 
-    /// <summary>Every chat, the one last written to first, with its character's name and tags.</summary>
+    /// <summary>Every chat, the one last written to first, with its character's or profile's name and tags.</summary>
     public async Task<IReadOnlyList<ChatSummary>> ListAsync(CancellationToken cancellationToken)
-        => await ListAsync((await data.Characters.ListAsync(cancellationToken).ConfigureAwait(false)).Items, cancellationToken).ConfigureAwait(false);
+        => await ListAsync(
+            (await data.Characters.ListAsync(cancellationToken).ConfigureAwait(false)).Items,
+            (await data.Profiles.ListAsync(cancellationToken).ConfigureAwait(false)).Items,
+            cancellationToken
+        ).ConfigureAwait(false);
 
     /// <summary>Every chat, the one last written to first, paired with an already-read character list.</summary>
     public async Task<IReadOnlyList<ChatSummary>> ListAsync(IReadOnlyList<StoredDocument<Character>> characters, CancellationToken cancellationToken)
+        => await ListAsync(
+            characters,
+            (await data.Profiles.ListAsync(cancellationToken).ConfigureAwait(false)).Items,
+            cancellationToken
+        ).ConfigureAwait(false);
+
+    /// <summary>Every chat, the one last written to first, paired with already-read character and profile lists.</summary>
+    public async Task<IReadOnlyList<ChatSummary>> ListAsync(IReadOnlyList<StoredDocument<Character>> characters, IReadOnlyList<StoredDocument<CharacterProfile>> profiles, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(characters);
+        ArgumentNullException.ThrowIfNull(profiles);
 
         Dictionary<string, Character> byId = characters.ToDictionary(static stored => stored.Id, static stored => stored.Document, StringComparer.Ordinal);
+        Dictionary<string, CharacterProfile> profilesById = profiles.ToDictionary(static stored => stored.Id, static stored => stored.Document, StringComparer.Ordinal);
         List<ChatSummary> result = [];
         HashSet<string> seen = [with(StringComparer.Ordinal)];
 
@@ -42,8 +56,11 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
             if (raw is null)
                 continue;
 
+            CharacterProfile? profile = raw.ProfileId is string profId ? profilesById.GetValueOrDefault(profId) : null;
             Character? character = raw.CharacterId is string charId ? byId.GetValueOrDefault(charId) : null;
-            result.Add(new ChatSummary(id, raw.Name, raw.Title, raw.CharacterId, raw.PersonaId, character?.Name ?? string.Empty, character?.Tags ?? [], raw.LastAt, raw.LastText, raw.LastIsGreeting));
+            var ownerName = profile?.Name ?? character?.Name ?? string.Empty;
+            IReadOnlyList<string> ownerTags = profile?.Tags ?? character?.Tags ?? [];
+            result.Add(new ChatSummary(id, raw.Name, raw.Title, raw.CharacterId, raw.PersonaId, ownerName, ownerTags, raw.LastAt, raw.LastText, raw.LastIsGreeting, raw.ProfileId, profile?.Name ?? raw.ProfileName));
         }
 
         lock (_summaryLock)
@@ -112,7 +129,7 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
 
         (var postClearEpoch, var postItemEpoch) = data.Chats.EpochOf(id);
         ChatSummary summary = Summarize(id, chat, character: null);
-        CachedRawSummary fresh = new(ticks, length, postClearEpoch, postItemEpoch, summary.Name, summary.Title, summary.CharacterId, summary.PersonaId, summary.LastAt, summary.LastText, summary.LastIsGreeting);
+        CachedRawSummary fresh = new(ticks, length, postClearEpoch, postItemEpoch, summary.Name, summary.Title, summary.CharacterId, summary.PersonaId, summary.ProfileId, summary.ProfileName, summary.LastAt, summary.LastText, summary.LastIsGreeting);
 
         lock (_summaryLock)
         {
@@ -123,7 +140,7 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
         return fresh;
     }
 
-    public static ChatSummary Summarize(string id, Chat chat, Character? character)
+    public static ChatSummary Summarize(string id, Chat chat, Character? character, CharacterProfile? profile = null)
     {
         ArgumentNullException.ThrowIfNull(chat);
 
@@ -131,6 +148,8 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
         DateTimeOffset lastAt = last is not null && chat.Created is DateTimeOffset created
             ? (last.At >= created ? last.At : created)
             : last?.At ?? chat.Created ?? DateTimeOffset.MinValue;
+        var ownerName = profile?.Name ?? character?.Name ?? string.Empty;
+        IReadOnlyList<string> ownerTags = profile?.Tags ?? character?.Tags ?? [];
 
         return new ChatSummary(
             id,
@@ -138,11 +157,13 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
             chat.Title,
             chat.Character,
             chat.Persona,
-            character?.Name ?? string.Empty,
-            character?.Tags ?? [],
+            ownerName,
+            ownerTags,
             lastAt,
             last?.Current.Text ?? string.Empty,
-            last?.Greeting == true
+            last?.Greeting == true,
+            chat.Profile,
+            profile?.Name
         );
     }
 
@@ -153,50 +174,79 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
             return null;
 
         DateTimeOffset now = time.GetUtcNow();
-        List<ChatMessage> messages = [];
-        List<IReadOnlyList<ChatDraftSegment>> greetings =
-        [
-            .. character.FirstMessages
-                .Select(static text => ChatComposer.Parse(text, MessageRole.Character))
-                .Where(static segments => segments.Count > 0)
-        ];
-
-        if (greetings.Count > 0)
-        {
-            MessageRole rootRole = greetings[0][0].Role;
-            var mixedRoles = greetings.Any(segments => segments[0].Role != rootRole);
-            List<MessageVariant> variants = [with(greetings.Count)];
-
-            for (var i = 0; i < greetings.Count; i++)
-            {
-                IReadOnlyList<ChatDraftSegment> segments = greetings[i];
-                List<ChatMessage>? tail = i > 0 && segments.Count > 1 ? ChatEditing.BuildGreetingTail(segments, now) : null;
-                variants.Add(new MessageVariant
-                {
-                    Text = segments[0].Text,
-                    Role = mixedRoles ? segments[0].Role : null,
-                    Tail = tail
-                });
-            }
-
-            messages.Add(new ChatMessage
-            {
-                Id = NewMessageId(),
-                Role = rootRole,
-                Greeting = true,
-                Variants = variants,
-                At = now
-            });
-
-            if (greetings[0].Count > 1)
-                messages.AddRange(ChatEditing.BuildGreetingTail(greetings[0], now));
-        }
-
+        List<ChatMessage> messages = BuildGreetingMessages(character.FirstMessages, now);
         Chat chat = new()
         {
             Name = $"{character.Name} {now.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}",
             Character = characterId,
             Persona = personaId,
+            Created = now,
+            Messages = messages
+        };
+
+        return await data.Chats.CreateAsync(chat, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static List<ChatMessage> BuildGreetingMessages(IReadOnlyList<string> firstMessages, DateTimeOffset now)
+    {
+        List<ChatMessage> messages = [];
+        List<IReadOnlyList<ChatDraftSegment>> greetings =
+        [
+            .. firstMessages
+                .Select(static text => ChatComposer.Parse(text, MessageRole.Character))
+                .Where(static segments => segments.Count > 0)
+        ];
+
+        if (greetings.Count == 0)
+            return messages;
+
+        MessageRole rootRole = greetings[0][0].Role;
+        var mixedRoles = greetings.Any(segments => segments[0].Role != rootRole);
+        List<MessageVariant> variants = [with(greetings.Count)];
+
+        for (var i = 0; i < greetings.Count; i++)
+        {
+            IReadOnlyList<ChatDraftSegment> segments = greetings[i];
+            List<ChatMessage>? tail = i > 0 && segments.Count > 1 ? ChatEditing.BuildGreetingTail(segments, now) : null;
+            variants.Add(new MessageVariant
+            {
+                Text = segments[0].Text,
+                Role = mixedRoles ? segments[0].Role : null,
+                Tail = tail
+            });
+        }
+
+        messages.Add(new ChatMessage
+        {
+            Id = NewMessageId(),
+            Role = rootRole,
+            Greeting = true,
+            Variants = variants,
+            At = now
+        });
+
+        if (greetings[0].Count > 1)
+            messages.AddRange(ChatEditing.BuildGreetingTail(greetings[0], now));
+
+        return messages;
+    }
+
+    /// <summary>Starts a new chat for saved <paramref name="profileId"/> seeded with its blueprint's non-empty greetings as variants.</summary>
+    public async Task<string?> StartProfileAsync(string profileId, string? defaultPersonaId, CancellationToken cancellationToken)
+    {
+        if (!Slug.IsValidId(profileId) || await data.Profiles.ReadAsync(profileId, cancellationToken).ConfigureAwait(false) is not CharacterProfile profile)
+            return null;
+
+        (_, Blueprint? blueprint) = await BlueprintEngine.ResolveBlueprintAsync(data, profile.Blueprint, cancellationToken).ConfigureAwait(false);
+        ResolvedChatBlueprint resolved = BlueprintEngine.ResolveProfile(blueprint, profile, profileId, profile.Name);
+        var personaId = ResolvePersonaId(data, chat: null, resolved.Character, defaultPersonaId);
+        DateTimeOffset now = time.GetUtcNow();
+        List<ChatMessage> messages = BuildGreetingMessages(blueprint?.FirstMessages ?? [], now);
+        Chat chat = new()
+        {
+            Name = $"{profile.Name} {now.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}",
+            Persona = personaId,
+            Profile = profileId,
             Created = now,
             Messages = messages
         };
@@ -212,9 +262,11 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
         if (!chat.Messages.Any(message => message.Id == messageId))
             return null;
 
-        Character? character = chat.Character is string characterId && Slug.IsValidId(characterId) ? await data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false) : null;
+        CharacterProfile? profile = chat.Profile is string profileId && Slug.IsValidId(profileId) ? await data.Profiles.ReadAsync(profileId, cancellationToken).ConfigureAwait(false) : null;
+        Character? character = profile is null && chat.Character is string characterId && Slug.IsValidId(characterId) ? await data.Characters.ReadAsync(characterId, cancellationToken).ConfigureAwait(false) : null;
         DateTimeOffset now = time.GetUtcNow();
-        var name = $"{character?.Name ?? chat.Name} {now.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}";
+        var leadName = profile?.Name ?? character?.Name ?? chat.Name;
+        var name = $"{leadName} {now.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}";
         Chat branched = ChatEditing.UpTo(chat, messageId) with { Name = name, Title = null, Background = null, Created = now };
         var branchedId = await data.Chats.CreateAsync(branched, cancellationToken).ConfigureAwait(false);
         var copiedBackground = ChatPictures.Copy(data, chat.Background, branchedId);
@@ -249,7 +301,7 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
         if (!Slug.IsValidId(characterId) || !data.Characters.Exists(characterId))
             return false;
 
-        IReadOnlyList<ChatSummary> summaries = await ListAsync([], cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<ChatSummary> summaries = await ListAsync([], [], cancellationToken).ConfigureAwait(false);
 
         for (var i = 0; i < summaries.Count; i++)
         {
@@ -258,6 +310,23 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
         }
 
         return data.Characters.Delete(characterId);
+    }
+
+    /// <summary>Deletes a saved blueprint profile and every chat belonging to it.</summary>
+    public async Task<bool> DeleteProfileAsync(string profileId, CancellationToken cancellationToken)
+    {
+        if (!Slug.IsValidId(profileId) || !data.Profiles.Exists(profileId))
+            return false;
+
+        IReadOnlyList<ChatSummary> summaries = await ListAsync([], [], cancellationToken).ConfigureAwait(false);
+
+        for (var i = 0; i < summaries.Count; i++)
+        {
+            if (summaries[i].ProfileId == profileId)
+                _ = Delete(summaries[i].Id);
+        }
+
+        return data.Profiles.Delete(profileId);
     }
 
     /// <summary>Resolves the active persona id for <paramref name="chat"/> and <paramref name="character"/>: the chat's own, else the character's override, else <paramref name="defaultPersonaId"/>.</summary>
