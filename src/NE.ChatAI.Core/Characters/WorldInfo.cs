@@ -80,23 +80,9 @@ public static class WorldInfo
     }
 
     private static Dictionary<string, string>? BuildNames(string? characterName, string? userName, IReadOnlyDictionary<string, string>? extraMacros = null)
-    {
-        if (characterName is null && userName is null && (extraMacros is null || extraMacros.Count == 0))
-            return null;
-
-        Dictionary<string, string> names = [with(StringComparer.OrdinalIgnoreCase)];
-
-        if (extraMacros is not null)
-        {
-            foreach (KeyValuePair<string, string> pair in extraMacros)
-                names[pair.Key] = pair.Value;
-        }
-
-        names["char"] = characterName ?? string.Empty;
-        names["user"] = userName ?? string.Empty;
-
-        return names;
-    }
+        => characterName is null && userName is null && (extraMacros is null || extraMacros.Count == 0)
+            ? null
+            : Macros.BuildNames(characterName, userName, extraMacros);
 
     private static ParsedTriggers ParseTriggers(IReadOnlyList<string> rawTriggers)
     {

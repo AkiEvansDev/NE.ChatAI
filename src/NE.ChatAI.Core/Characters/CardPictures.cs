@@ -76,7 +76,9 @@ public static class PictureFiles
 public static class CardPictures
 {
     public const string Avatar = "avatar";
+    public const string AvatarThumbnail = "avatar-thumb";
     public const string Background = "background";
+    public const int AvatarThumbnailSize = 128;
 
     /// <summary>The card's picture of that name, or <c>null</c> for a card that has none or is not there.</summary>
     public static string? PathOf<T>(DocumentStore<T> store, string id, string name) where T : NamedDocument
@@ -86,12 +88,69 @@ public static class CardPictures
         return Slug.IsValidId(id) && store.Exists(id) ? PictureFiles.Find(store.FolderOf(id), name) : null;
     }
 
+    /// <summary>Resolves the card's compact avatar thumbnail path, generating <c>avatar-thumb.png</c> from a larger <c>avatar.png</c> on demand.</summary>
+    public static async Task<string?> ResolveAvatarThumbnailPathAsync<T>(DocumentStore<T> store, string id, CancellationToken cancellationToken) where T : NamedDocument
+    {
+        ArgumentNullException.ThrowIfNull(store);
+
+        if (PathOf(store, id, Avatar) is not string avatarPath)
+            return null;
+
+        FileInfo avatarInfo = new(avatarPath);
+
+        if (!avatarInfo.Exists)
+            return null;
+
+        var thumbPath = Path.Combine(store.FolderOf(id), AvatarThumbnail + ".png");
+        FileInfo thumbInfo = new(thumbPath);
+
+        if (thumbInfo.Exists && thumbInfo.LastWriteTimeUtc >= avatarInfo.LastWriteTimeUtc)
+            return thumbPath;
+
+        if (!avatarPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+            return avatarPath;
+
+        byte[] sourceBytes;
+
+        try
+        {
+            sourceBytes = await AtomicFile.ReadBytesAsync(avatarPath, cancellationToken).ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+
+        if (PngThumbnails.TryCreate(sourceBytes, AvatarThumbnailSize) is not byte[] thumbnail)
+            return avatarPath;
+
+        try
+        {
+            await AtomicFile.WriteAsync(thumbPath, thumbnail, cancellationToken).ConfigureAwait(false);
+            return thumbPath;
+        }
+        catch (IOException)
+        {
+            return File.Exists(thumbPath) ? thumbPath : avatarPath;
+        }
+    }
+
     /// <summary>Keeps <paramref name="picture"/> as the card's picture of that name.</summary>
     public static async Task WriteAsync<T>(DocumentStore<T> store, string id, string name, ReadOnlyMemory<byte> picture, string? contentType, CancellationToken cancellationToken) where T : NamedDocument
     {
         ArgumentNullException.ThrowIfNull(store);
 
-        await PictureFiles.WriteAsync(store.FolderOf(id), name, picture, contentType, cancellationToken).ConfigureAwait(false);
+        var folder = store.FolderOf(id);
+        await PictureFiles.WriteAsync(folder, name, picture, contentType, cancellationToken).ConfigureAwait(false);
+
+        if (string.Equals(name, Avatar, StringComparison.Ordinal))
+        {
+            if (PngThumbnails.TryCreate(picture.Span, AvatarThumbnailSize) is byte[] thumbnail)
+                await PictureFiles.WriteAsync(folder, AvatarThumbnail, thumbnail, "image/png", cancellationToken).ConfigureAwait(false);
+            else
+                PictureFiles.Delete(folder, AvatarThumbnail);
+        }
+
         store.NotifyChanged(id);
     }
 
@@ -111,7 +170,7 @@ public static class CardPictures
 
         var targetFolder = store.FolderOf(targetId);
 
-        foreach (var name in (string[])[Avatar, Background])
+        foreach (var name in (string[])[Avatar, AvatarThumbnail, Background])
         {
             if (PathOf(store, sourceId, name) is string sourcePath)
             {
@@ -149,7 +208,12 @@ public static class CardPictures
     {
         ArgumentNullException.ThrowIfNull(store);
 
-        PictureFiles.Delete(store.FolderOf(id), name);
+        var folder = store.FolderOf(id);
+        PictureFiles.Delete(folder, name);
+
+        if (string.Equals(name, Avatar, StringComparison.Ordinal))
+            PictureFiles.Delete(folder, AvatarThumbnail);
+
         store.NotifyChanged(id);
     }
 }

@@ -84,10 +84,13 @@ internal abstract partial class ShellController
     /// <summary>What the last read found, so the panel turns between a character and the list without reading the folder again.</summary>
     private IReadOnlyList<ChatSummary> _chats = [];
     private long _chatsVersion;
+    private long _loadedPanelVersion;
     private Dictionary<string, UIThemeColor> _characterTagColors = [with(StringComparer.OrdinalIgnoreCase)];
     private IReadOnlyList<TagStyle> _characterTagStyles = [];
     private Dictionary<string, UIThemeColor> _personaTagColors = [with(StringComparer.OrdinalIgnoreCase)];
+    private IReadOnlyList<TagStyle> _personaTagStyles = [];
     private Dictionary<string, UIThemeColor> _worldTagColors = [with(StringComparer.OrdinalIgnoreCase)];
+    private IReadOnlyList<TagStyle> _worldTagStyles = [];
 
     /// <summary>The persona new chats are started as; none, and the reader is "User".</summary>
     protected string? DefaultPersonaId { get; private set; }
@@ -207,6 +210,7 @@ internal abstract partial class ShellController
 
     private async Task<ChatsSnapshot> ReadChatsSnapshotAsync(CancellationToken cancellationToken)
     {
+        var panelVersion = Data.PanelVersion;
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
         IReadOnlyList<StoredDocument<Character>> characters = (await Data.Characters.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
         IReadOnlyList<StoredDocument<CharacterProfile>> profiles = (await Data.Profiles.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
@@ -215,7 +219,7 @@ internal abstract partial class ShellController
         IReadOnlyList<StoredDocument<World>> worlds = (await Data.Worlds.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
         IReadOnlyList<StoredDocument<Blueprint>> blueprints = (await Data.Blueprints.ListAsync(cancellationToken).ConfigureAwait(false)).Items;
 
-        return new ChatsSnapshot(settings, characters, chats, personas, worlds, profiles, blueprints);
+        return new ChatsSnapshot(panelVersion, settings, characters, chats, personas, worlds, profiles, blueprints);
     }
 
     private void ApplyChatsSnapshot(ChatsSnapshot snapshot, long? expectedVersion = null)
@@ -229,8 +233,11 @@ internal abstract partial class ShellController
         _characterTagColors = TagBadges.ColorsOf(snapshot.Settings, TagScope.Character);
         _characterTagStyles = snapshot.Settings.Tags;
         _personaTagColors = TagBadges.ColorsOf(snapshot.Settings, TagScope.Persona);
+        _personaTagStyles = snapshot.Settings.PersonaTags;
         _worldTagColors = TagBadges.ColorsOf(snapshot.Settings, TagScope.World);
+        _worldTagStyles = snapshot.Settings.WorldTags;
         DefaultPersonaId = snapshot.Settings.Persona is string persona && KnownPersonas.Any(stored => stored.Id == persona) ? persona : null;
+        _loadedPanelVersion = Data.PanelVersion == snapshot.PanelVersion ? snapshot.PanelVersion : 0;
 
         ShowTagFilter();
         ShowCards();
@@ -290,6 +297,7 @@ internal abstract partial class ShellController
     }
 
     private sealed record ChatsSnapshot(
+        long PanelVersion,
         AppSettings Settings,
         IReadOnlyList<StoredDocument<Character>> Characters,
         IReadOnlyList<ChatSummary> Chats,
@@ -299,6 +307,172 @@ internal abstract partial class ShellController
         IReadOnlyList<StoredDocument<Blueprint>> Blueprints
     );
 
+    protected void AdvanceLoadedPanelVersion(long versionBefore, int expectedIncrements = 1)
+    {
+        var current = Data.PanelVersion;
+
+        if (_loadedPanelVersion == versionBefore && current == versionBefore + expectedIncrements)
+            _loadedPanelVersion = current;
+    }
+
+    protected static IReadOnlyList<StoredDocument<TDocument>> ReplaceKnownDocument<TDocument>(IReadOnlyList<StoredDocument<TDocument>> items, string id, TDocument document)
+        where TDocument : NamedDocument
+    {
+        List<StoredDocument<TDocument>> updated = [with(items.Count + 1)];
+        var replaced = false;
+
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (string.Equals(items[i].Id, id, StringComparison.Ordinal))
+            {
+                updated.Add(new StoredDocument<TDocument>(id, document));
+                replaced = true;
+            }
+            else
+            {
+                updated.Add(items[i]);
+            }
+        }
+
+        if (!replaced)
+        {
+            updated.Add(new StoredDocument<TDocument>(id, document));
+            updated.Sort(static (left, right) => StringComparer.CurrentCultureIgnoreCase.Compare(left.Document.Name, right.Document.Name));
+        }
+
+        return updated;
+    }
+
+    protected void PatchKnownPersona(string id, Persona persona, bool patchTags = false)
+    {
+        KnownPersonas = ReplaceKnownDocument(KnownPersonas, id, persona);
+
+        if (patchTags)
+        {
+            if (PersonaRows.TryGet(id, out CardRow? row))
+                TagBadges.Fill(row.Tags, persona.Tags, _personaTagStyles, _personaTagColors);
+
+            ShowTagFilter();
+        }
+
+        OnCardsLoaded();
+    }
+
+    protected void PatchKnownWorld(string id, World world, bool patchTags = false)
+    {
+        KnownWorlds = ReplaceKnownDocument(KnownWorlds, id, world);
+
+        if (patchTags)
+        {
+            if (WorldRows.TryGet(id, out CardRow? row))
+                TagBadges.Fill(row.Tags, world.Tags, _worldTagStyles, _worldTagColors);
+
+            ShowTagFilter();
+        }
+
+        OnCardsLoaded();
+    }
+
+    protected void PatchKnownProfile(string id, CharacterProfile profile, bool patchTags = false)
+    {
+        KnownProfiles = ReplaceKnownDocument(KnownProfiles, id, profile);
+
+        if (patchTags)
+        {
+            if (ProfileRows.TryGet(id, out CardRow? row))
+                TagBadges.Fill(row.Tags, profile.Tags, _characterTagStyles, _characterTagColors);
+
+            PatchChatTagsForProfile(id, profile.Tags);
+            ShowTagFilter();
+        }
+
+        OnCardsLoaded();
+    }
+
+    private void PatchChatTagsForProfile(string profileId, IReadOnlyList<string> tags)
+    {
+        List<ChatSummary>? copy = null;
+
+        for (var i = 0; i < _chats.Count; i++)
+        {
+            if (!string.Equals(_chats[i].ProfileId, profileId, StringComparison.Ordinal))
+                continue;
+
+            copy ??= [.. _chats];
+            copy[i] = copy[i] with { Tags = tags };
+        }
+
+        if (copy is not null)
+            _chats = copy;
+    }
+
+    protected void PatchKnownCharacter(string id, Character character, bool patchTags = false)
+    {
+        KnownCharacters = ReplaceKnownDocument(KnownCharacters, id, character);
+
+        if (patchTags)
+        {
+            if (CharacterRows.TryGet(id, out CardRow? row))
+                TagBadges.Fill(row.Tags, character.Tags, _characterTagStyles, _characterTagColors);
+
+            PatchChatTagsForCharacter(id, character.Tags);
+            ShowTagFilter();
+        }
+
+        OnCardsLoaded();
+    }
+
+    private void PatchChatTagsForCharacter(string characterId, IReadOnlyList<string> tags)
+    {
+        List<ChatSummary>? copy = null;
+
+        for (var i = 0; i < _chats.Count; i++)
+        {
+            if (_chats[i].ProfileId is not null || !string.Equals(_chats[i].CharacterId, characterId, StringComparison.Ordinal))
+                continue;
+
+            copy ??= [.. _chats];
+            copy[i] = copy[i] with { Tags = tags };
+        }
+
+        if (copy is not null)
+            _chats = copy;
+    }
+
+    protected void PatchKnownBlueprint(string id, Blueprint blueprint)
+    {
+        KnownBlueprints = ReplaceKnownDocument(KnownBlueprints, id, blueprint);
+        OnCardsLoaded();
+    }
+
+    protected void PatchCardRowAvatar(TagScope scope, string id, string? avatar)
+    {
+        RecursiveCollection<CardRow> rows = scope switch
+        {
+            TagScope.Persona => PersonaRows,
+            TagScope.World => WorldRows,
+            TagScope.Profile => ProfileRows,
+            _ => CharacterRows
+        };
+
+        if (rows.TryGet(id, out CardRow? row))
+            row.Avatar = avatar;
+
+        var expectedPanelKey = scope == TagScope.Profile ? "profile:" + id : scope == TagScope.Character ? id : null;
+
+        if (expectedPanelKey is not null && string.Equals(PanelCharacter.Id, expectedPanelKey, StringComparison.Ordinal))
+            PanelCharacter.Avatar = avatar;
+
+        OnCardsLoaded();
+    }
+
+    protected void PatchDefaultPersona(string? personaId)
+    {
+        DefaultPersonaId = personaId is not null && KnownPersonas.Any(stored => stored.Id == personaId) ? personaId : null;
+        ShowPersonas();
+        OnCardsLoaded();
+    }
+
     /// <summary>Notifies subclasses whenever characters, personas and worlds are reloaded.</summary>
     protected virtual void OnCardsLoaded()
     {
@@ -307,14 +481,14 @@ internal abstract partial class ShellController
     /// <summary>The filter menu's tags for the list currently shown; each kind of card keeps its own tags.</summary>
     private void ShowTagFilter()
     {
-        (IEnumerable<string> source, IReadOnlyDictionary<string, UIThemeColor> colors) = PanelList switch
+        (IEnumerable<string> source, IReadOnlyList<TagStyle> styles, IReadOnlyDictionary<string, UIThemeColor> colors) = PanelList switch
         {
-            PersonasList => (KnownPersonas.SelectMany(static stored => stored.Document.Tags), _personaTagColors),
-            WorldsList => (KnownWorlds.SelectMany(static stored => stored.Document.Tags), _worldTagColors),
-            ProfilesList => (KnownProfiles.SelectMany(static stored => stored.Document.Tags), _characterTagColors),
-            _ => (KnownCharacters.SelectMany(static stored => stored.Document.Tags), _characterTagColors)
+            PersonasList => (KnownPersonas.SelectMany(static stored => stored.Document.Tags), _personaTagStyles, _personaTagColors),
+            WorldsList => (KnownWorlds.SelectMany(static stored => stored.Document.Tags), _worldTagStyles, _worldTagColors),
+            ProfilesList => (KnownProfiles.SelectMany(static stored => stored.Document.Tags), _characterTagStyles, _characterTagColors),
+            _ => (KnownCharacters.SelectMany(static stored => stored.Document.Tags), _characterTagStyles, _characterTagColors)
         };
-        string[] knownTags = [.. source.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase)];
+        IReadOnlyList<string> knownTags = TagCatalog.Order(source, styles);
 
         if (TagFilter.Count > 0)
         {
@@ -332,7 +506,7 @@ internal abstract partial class ShellController
                 _ = TagFilterOptions.Remove(TagFilterOptions[i].Id);
         }
 
-        for (var i = 0; i < knownTags.Length; i++)
+        for (var i = 0; i < knownTags.Count; i++)
         {
             var tag = knownTags[i];
 
@@ -371,11 +545,11 @@ internal abstract partial class ShellController
                 .ThenBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase)
         ];
 
-        SyncCardRows(CharacterRows, shown, Pictures.CharacterAvatarOf, _characterTagColors, OpenCharacterId);
+        SyncCardRows(CharacterRows, shown, Pictures.CharacterThumbnailOf, _characterTagStyles, _characterTagColors, OpenCharacterId);
         CharactersEmpty = new UIPhrase(KnownCharacters.Count == 0 ? "chatai.chats.no-characters" : "chatai.chats.no-match");
     }
 
-    private static void SyncCardRows<TCard>(RecursiveCollection<CardRow> rows, List<StoredDocument<TCard>> shown, Func<string, string?> avatarOf, IReadOnlyDictionary<string, UIThemeColor> tagColors, string? activeId)
+    private static void SyncCardRows<TCard>(RecursiveCollection<CardRow> rows, List<StoredDocument<TCard>> shown, Func<string, string?> avatarOf, IReadOnlyList<TagStyle> tagStyles, IReadOnlyDictionary<string, UIThemeColor> tagColors, string? activeId)
         where TCard : Card
     {
         HashSet<string> kept = [with(StringComparer.Ordinal)];
@@ -400,14 +574,14 @@ internal abstract partial class ShellController
                 existing.Name = stored.Document.Name;
                 existing.Avatar = avatar;
                 existing.ActiveVisibility = activeVisibility;
-                TagBadges.Fill(existing.Tags, stored.Document.Tags, tagColors);
+                TagBadges.Fill(existing.Tags, stored.Document.Tags, tagStyles, tagColors);
 
                 if (!string.Equals(rows[i].Id, stored.Id, StringComparison.Ordinal))
                     _ = rows.Move(stored.Id, i);
             }
             else
             {
-                CardRow added = RowOf(stored.Id, stored.Document, avatar, tagColors);
+                CardRow added = RowOf(stored.Id, stored.Document, avatar, tagStyles, tagColors);
                 added.ActiveVisibility = activeVisibility;
                 rows.Insert(i, added);
             }
@@ -415,11 +589,11 @@ internal abstract partial class ShellController
     }
 
     /// <summary>A card's row: its picture, its name, its tags in their colours.</summary>
-    private static CardRow RowOf(string id, Card card, string? avatar, IReadOnlyDictionary<string, UIThemeColor> tagColors)
+    private static CardRow RowOf(string id, Card card, string? avatar, IReadOnlyList<TagStyle> tagStyles, IReadOnlyDictionary<string, UIThemeColor> tagColors)
     {
         CardRow row = new() { Id = id, Name = card.Name, Avatar = avatar };
 
-        TagBadges.Fill(row.Tags, card.Tags, tagColors);
+        TagBadges.Fill(row.Tags, card.Tags, tagStyles, tagColors);
 
         return row;
     }
@@ -435,7 +609,7 @@ internal abstract partial class ShellController
                 .ThenBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase)
         ];
 
-        SyncCardRows(PersonaRows, shown, Pictures.PersonaAvatarOf, _personaTagColors, activePersonaId);
+        SyncCardRows(PersonaRows, shown, Pictures.PersonaThumbnailOf, _personaTagStyles, _personaTagColors, activePersonaId);
         PersonasEmpty = new UIPhrase(KnownPersonas.Count == 0 ? "chatai.chats.no-personas" : "chatai.chats.no-match");
     }
 
@@ -449,7 +623,7 @@ internal abstract partial class ShellController
                 .ThenBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase)
         ];
 
-        SyncCardRows(WorldRows, shown, Pictures.WorldAvatarOf, _worldTagColors, ActiveWorldId);
+        SyncCardRows(WorldRows, shown, Pictures.WorldThumbnailOf, _worldTagStyles, _worldTagColors, ActiveWorldId);
         WorldsEmpty = new UIPhrase(KnownWorlds.Count == 0 ? "chatai.chats.no-worlds" : "chatai.chats.no-match");
     }
 
@@ -463,7 +637,7 @@ internal abstract partial class ShellController
                 .ThenBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase)
         ];
 
-        SyncCardRows(ProfileRows, shown, Pictures.ProfileAvatarOf, _characterTagColors, ActiveProfileId);
+        SyncCardRows(ProfileRows, shown, Pictures.ProfileThumbnailOf, _characterTagStyles, _characterTagColors, ActiveProfileId);
         ProfilesEmpty = new UIPhrase(KnownProfiles.Count == 0 ? "chatai.chats.no-profiles" : "chatai.chats.no-match");
     }
 
@@ -478,7 +652,7 @@ internal abstract partial class ShellController
     {
         if (_panelProfileId is string profileId && KnownProfiles.FirstOrDefault(stored => stored.Id == profileId) is StoredDocument<CharacterProfile> profile)
         {
-            var profileAvatar = Pictures.ProfileAvatarOf(profileId);
+            var profileAvatar = Pictures.ProfileThumbnailOf(profileId);
             var panelKey = "profile:" + profileId;
 
             if (string.Equals(PanelCharacter.Id, panelKey, StringComparison.Ordinal))
@@ -511,7 +685,7 @@ internal abstract partial class ShellController
             return;
         }
 
-        var avatar = Pictures.CharacterAvatarOf(characterId);
+        var avatar = Pictures.CharacterThumbnailOf(characterId);
 
         if (string.Equals(PanelCharacter.Id, characterId, StringComparison.Ordinal))
         {
@@ -745,42 +919,65 @@ internal abstract partial class ShellController
 
     /// <summary>The chats panel opening reads the chats in the background without blocking row clicks, restoring the open chat's character or profile unless the reader stepped back to the list.</summary>
     [UICommand(ConcurrencyMode = UICommandConcurrencyMode.Background)]
-    public async Task LoadChatsPanelAsync(CancellationToken cancellationToken)
+    public Task LoadChatsPanelAsync(CancellationToken cancellationToken)
+        => LoadChatsPanelCoreAsync(force: false, cancellationToken);
+
+    protected Task ReloadChatsPanelAsync(CancellationToken cancellationToken)
+        => LoadChatsPanelCoreAsync(force: true, cancellationToken);
+
+    private async Task LoadChatsPanelCoreAsync(bool force, CancellationToken cancellationToken)
     {
         string? previousPanelCharacterId = null;
         string? previousPanelProfileId = null;
         var versionBefore = 0L;
+        var upToDate = false;
 
         await Context.Runtime.InvokeAsync(() =>
         {
             previousPanelCharacterId = _panelCharacterId;
             previousPanelProfileId = _panelProfileId;
             versionBefore = _chatsVersion;
+
+            if (!force && _loadedPanelVersion != 0 && _loadedPanelVersion == Data.PanelVersion)
+            {
+                RestorePanelSelection(previousPanelCharacterId, previousPanelProfileId);
+                ShowPanelCharacter();
+                upToDate = true;
+            }
         }, cancellationToken).ConfigureAwait(false);
+
+        if (upToDate)
+            return;
 
         ChatsSnapshot snapshot = await ReadChatsSnapshotAsync(cancellationToken).ConfigureAwait(false);
 
         await Context.Runtime.InvokeAsync(() =>
         {
-            if (!_panelShowingList
-                && string.Equals(_panelCharacterId, previousPanelCharacterId, StringComparison.Ordinal)
-                && string.Equals(_panelProfileId, previousPanelProfileId, StringComparison.Ordinal))
-            {
-                if (ActiveProfileId is not null)
-                {
-                    _panelCharacterId = null;
-                    _panelProfileId = ActiveProfileId;
-                    PanelList = ProfilesList;
-                }
-                else
-                {
-                    _panelProfileId = null;
-                    _panelCharacterId = OpenCharacterId;
-                }
-            }
-
+            RestorePanelSelection(previousPanelCharacterId, previousPanelProfileId);
             ApplyChatsSnapshot(snapshot, versionBefore);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private void RestorePanelSelection(string? previousPanelCharacterId, string? previousPanelProfileId)
+    {
+        if (_panelShowingList
+            || !string.Equals(_panelCharacterId, previousPanelCharacterId, StringComparison.Ordinal)
+            || !string.Equals(_panelProfileId, previousPanelProfileId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (ActiveProfileId is not null)
+        {
+            _panelCharacterId = null;
+            _panelProfileId = ActiveProfileId;
+            PanelList = ProfilesList;
+        }
+        else
+        {
+            _panelProfileId = null;
+            _panelCharacterId = OpenCharacterId;
+        }
     }
 
     /// <summary>The panel turned to the characters, the personas or the worlds; the search and that list's tags narrow it.</summary>

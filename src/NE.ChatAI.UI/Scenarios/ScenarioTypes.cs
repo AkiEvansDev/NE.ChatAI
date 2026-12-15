@@ -113,29 +113,13 @@ internal sealed record MessageSlice(IReadOnlyList<PromptMessage> Messages, strin
                 _ => "System"
             };
             var text = message.ExpandMacros
-                ? Macros.Render(message.Text, names ??= BuildMacroNames(characterName, userName, extraMacros))
+                ? Macros.Render(message.Text, names ??= Macros.BuildNames(characterName, userName, extraMacros))
                 : message.Text;
 
             _ = builder.Append(speaker).Append(": ").Append(text);
         }
 
         return new MessageSlice(slice.Messages, slice.FirstMessageId, slice.LastMessageId, builder.ToString());
-    }
-
-    private static Dictionary<string, string> BuildMacroNames(string characterName, string userName, IReadOnlyDictionary<string, string>? extraMacros)
-    {
-        Dictionary<string, string> names = [with(StringComparer.OrdinalIgnoreCase)];
-
-        if (extraMacros is not null)
-        {
-            foreach (KeyValuePair<string, string> pair in extraMacros)
-                names[pair.Key] = pair.Value;
-        }
-
-        names["char"] = characterName;
-        names["user"] = userName;
-
-        return names;
     }
 
     public override string ToString()

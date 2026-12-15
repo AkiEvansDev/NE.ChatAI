@@ -72,6 +72,10 @@ public sealed class DataFolder : IDisposable
     private readonly Lock _settingsCacheLock = new();
     private CachedSettings? _cachedSettings;
     private long _settingsGeneration;
+    private long _panelVersion = 1;
+
+    /// <summary>Monotonic stamp incremented whenever settings, cards, pictures, or chats change.</summary>
+    public long PanelVersion => Volatile.Read(ref _panelVersion);
 
     /// <summary>Raised when documents, pictures, or settings in this folder change, carrying the originating caller when scoped.</summary>
     public event EventHandler<DataChangedEventArgs>? Changed;
@@ -115,8 +119,13 @@ public sealed class DataFolder : IDisposable
     /// <summary>Notifies subscribers that persisted items in <paramref name="kind"/> changed on disk.</summary>
     public void NotifyChanged(DataChangeKind kind)
     {
-        if (kind != DataChangeKind.None)
-            Changed?.Invoke(this, new DataChangedEventArgs(kind, CurrentOrigin.Value));
+        if (kind == DataChangeKind.None)
+            return;
+
+        if ((kind & (DataChangeKind.Settings | DataChangeKind.Cards | DataChangeKind.Chats)) != 0)
+            _ = Interlocked.Increment(ref _panelVersion);
+
+        Changed?.Invoke(this, new DataChangedEventArgs(kind, CurrentOrigin.Value));
     }
 
     public string Root { get; }

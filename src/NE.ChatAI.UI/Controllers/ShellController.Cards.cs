@@ -599,6 +599,8 @@ internal abstract partial class ShellController
 
         var name = CardName.Trim();
         var description = CardDescription.TrimEnd('\r', '\n');
+        var panelVersionBefore = Data.PanelVersion;
+        var needsFullReload = false;
         _editingCardWorld = CardWorldId == NoWorld ? null : CardWorldId;
 
         switch (_editingCardScope)
@@ -608,12 +610,23 @@ internal abstract partial class ShellController
                     return;
 
                 var personaName = ResolveEditableCardName(name, persona.Name, allowRename: !Activity.IsPersonaGenerating(cardId) && (!IsGenerating || cardId != ActivePersonaId));
-                var newPersonaId = await DocumentRenames.SavePersonaAsync(Data, cardId, persona with { Name = personaName, Description = description, World = _editingCardWorld }, cancellationToken).ConfigureAwait(false);
+                Persona updatedPersona = persona with { Name = personaName, Description = description, World = _editingCardWorld };
+                var newPersonaId = await DocumentRenames.SavePersonaAsync(Data, cardId, updatedPersona, cancellationToken).ConfigureAwait(false);
 
                 if (!string.Equals(newPersonaId, cardId, StringComparison.Ordinal))
                 {
                     _editingCardId = newPersonaId;
                     CardAvatar.Show(Pictures.PersonaAvatarOf(newPersonaId));
+                    needsFullReload = true;
+                }
+                else if (!string.Equals(updatedPersona.Name, persona.Name, StringComparison.Ordinal))
+                {
+                    needsFullReload = true;
+                }
+                else
+                {
+                    PatchKnownPersona(cardId, updatedPersona);
+                    AdvanceLoadedPanelVersion(panelVersionBefore);
                 }
 
                 break;
@@ -622,12 +635,23 @@ internal abstract partial class ShellController
                 if (await Data.Worlds.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not World world)
                     return;
 
-                var newWorldId = await DocumentRenames.SaveWorldAsync(Data, cardId, ApplyWorldFields(world with { Name = name.Length == 0 ? world.Name : name, Description = description }), cancellationToken).ConfigureAwait(false);
+                World updatedWorld = ApplyWorldFields(world with { Name = name.Length == 0 ? world.Name : name, Description = description });
+                var newWorldId = await DocumentRenames.SaveWorldAsync(Data, cardId, updatedWorld, cancellationToken).ConfigureAwait(false);
 
                 if (!string.Equals(newWorldId, cardId, StringComparison.Ordinal))
                 {
                     _editingCardId = newWorldId;
                     CardAvatar.Show(Pictures.WorldAvatarOf(newWorldId));
+                    needsFullReload = true;
+                }
+                else if (!string.Equals(updatedWorld.Name, world.Name, StringComparison.Ordinal))
+                {
+                    needsFullReload = true;
+                }
+                else
+                {
+                    PatchKnownWorld(cardId, updatedWorld);
+                    AdvanceLoadedPanelVersion(panelVersionBefore);
                 }
 
                 RefreshWorldArticles();
@@ -643,7 +667,8 @@ internal abstract partial class ShellController
                 var profileName = ResolveEditableCardName(name, profile.Name, allowRename: !Activity.IsProfileGenerating(cardId) && (!IsGenerating || cardId != ActiveProfileId));
                 Dictionary<string, BlueprintSelection> profileValues = CloneSelections(_profileSelections);
                 RebuildProfileFields(profileName);
-                var newProfileId = await DocumentRenames.SaveProfileAsync(Data, cardId, profile with { Name = profileName, Blueprint = _editingCardBlueprint, Persona = _editingCardPersona, World = _editingCardWorld, Description = ProfilePreview, Values = profileValues }, cancellationToken).ConfigureAwait(false);
+                CharacterProfile updatedProfile = profile with { Name = profileName, Blueprint = _editingCardBlueprint, Persona = _editingCardPersona, World = _editingCardWorld, Description = ProfilePreview, Values = profileValues };
+                var newProfileId = await DocumentRenames.SaveProfileAsync(Data, cardId, updatedProfile, cancellationToken).ConfigureAwait(false);
 
                 if (!string.Equals(newProfileId, cardId, StringComparison.Ordinal))
                 {
@@ -656,6 +681,16 @@ internal abstract partial class ShellController
                         ActiveProfileId = newProfileId;
 
                     CardAvatar.Show(Pictures.ProfileAvatarOf(newProfileId));
+                    needsFullReload = true;
+                }
+                else if (!string.Equals(updatedProfile.Name, profile.Name, StringComparison.Ordinal))
+                {
+                    needsFullReload = true;
+                }
+                else
+                {
+                    PatchKnownProfile(cardId, updatedProfile);
+                    AdvanceLoadedPanelVersion(panelVersionBefore);
                 }
 
                 break;
@@ -680,13 +715,26 @@ internal abstract partial class ShellController
                     CardAvatar.Show(Pictures.CharacterAvatarOf(newCharacterId));
                     CharacterBackground.Show(Pictures.CharacterBackgroundOf(newCharacterId));
                     ShowCharacterGallery(newCharacterId, updatedCharacter.ImageTags);
+                    needsFullReload = true;
+                }
+                else if (!string.Equals(updatedCharacter.Name, character.Name, StringComparison.Ordinal))
+                {
+                    needsFullReload = true;
+                }
+                else
+                {
+                    PatchKnownCharacter(cardId, updatedCharacter);
+                    AdvanceLoadedPanelVersion(panelVersionBefore);
                 }
 
                 break;
         }
 
         RefreshCardTokens();
-        await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
+
+        if (needsFullReload)
+            await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
+
         await OnCardChangedAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -758,31 +806,39 @@ internal abstract partial class ShellController
         if (_editingCardId is not string id || await TakePictureAsync(CardAvatar, cancellationToken).ConfigureAwait(false) is not var (content, contentType))
             return;
 
+        var panelVersionBefore = Data.PanelVersion;
+        string? listAvatar;
+
         switch (_editingCardScope)
         {
             case TagScope.Persona:
                 await CardPictures.WriteAsync(Data.Personas, id, CardPictures.Avatar, content, contentType, cancellationToken).ConfigureAwait(false);
                 CardAvatar.Show(Pictures.PersonaAvatarOf(id));
+                listAvatar = Pictures.PersonaThumbnailOf(id);
                 break;
 
             case TagScope.World:
                 await CardPictures.WriteAsync(Data.Worlds, id, CardPictures.Avatar, content, contentType, cancellationToken).ConfigureAwait(false);
                 CardAvatar.Show(Pictures.WorldAvatarOf(id));
+                listAvatar = Pictures.WorldThumbnailOf(id);
                 break;
 
             case TagScope.Profile:
                 await CardPictures.WriteAsync(Data.Profiles, id, CardPictures.Avatar, content, contentType, cancellationToken).ConfigureAwait(false);
                 CardAvatar.Show(Pictures.ProfileAvatarOf(id));
+                listAvatar = Pictures.ProfileThumbnailOf(id);
                 break;
 
             case TagScope.Character:
             default:
                 await CardPictures.WriteAsync(Data.Characters, id, CardPictures.Avatar, content, contentType, cancellationToken).ConfigureAwait(false);
                 CardAvatar.Show(Pictures.CharacterAvatarOf(id));
+                listAvatar = Pictures.CharacterThumbnailOf(id);
                 break;
         }
 
-        await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
+        PatchCardRowAvatar(_editingCardScope, id, listAvatar);
+        AdvanceLoadedPanelVersion(panelVersionBefore);
         await OnCardChangedAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -795,8 +851,10 @@ internal abstract partial class ShellController
         if (_editingCardId is not string id || _editingCardScope != TagScope.Character || await TakePictureAsync(CharacterBackground, cancellationToken).ConfigureAwait(false) is not var (content, contentType))
             return;
 
+        var panelVersionBefore = Data.PanelVersion;
         await CardPictures.WriteAsync(Data.Characters, id, CardPictures.Background, content, contentType, cancellationToken).ConfigureAwait(false);
         CharacterBackground.Show(Pictures.CharacterBackgroundOf(id));
+        AdvanceLoadedPanelVersion(panelVersionBefore);
         await OnCardChangedAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -809,8 +867,10 @@ internal abstract partial class ShellController
         if (_editingCardId is not string id || _editingCardScope != TagScope.Character)
             return;
 
+        var panelVersionBefore = Data.PanelVersion;
         CardPictures.Delete(Data.Characters, id, CardPictures.Background);
         CharacterBackground.Show(Pictures.CharacterBackgroundOf(id));
+        AdvanceLoadedPanelVersion(panelVersionBefore);
         await OnCardChangedAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -1008,9 +1068,11 @@ internal abstract partial class ShellController
 
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
         var persona = PersonaIsDefault ? id : settings.Persona == id ? null : settings.Persona;
+        var panelVersionBefore = Data.PanelVersion;
 
         await Data.WriteSettingsAsync(settings with { Persona = persona }, cancellationToken).ConfigureAwait(false);
-        await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
+        PatchDefaultPersona(persona);
+        AdvanceLoadedPanelVersion(panelVersionBefore);
         await OnCardChangedAsync(cancellationToken).ConfigureAwait(false);
     }
 

@@ -4,8 +4,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NE.ChatAI.Characters;
-using NE.ChatAI.Chats;
-using NE.ChatAI.Settings;
 using NE.ChatAI.Storage;
 
 namespace NE.ChatAI.Controllers;
@@ -40,38 +38,6 @@ internal sealed partial class SchemaController : ShellController
     [RecursiveMember]
     public partial UIVisibility EmptyVisibility { get; set; } = UIVisibility.Visible;
 
-    protected override async Task OnAttachedAsync(UINavigationRequest navigation, CancellationToken cancellationToken)
-    {
-        await ResolveLastChatActorsAsync(cancellationToken).ConfigureAwait(false);
-        await base.OnAttachedAsync(navigation, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task ResolveLastChatActorsAsync(CancellationToken cancellationToken)
-    {
-        AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
-        Chat? chat = settings.LastChat is string lastId && Slug.IsValidId(lastId) ? await Data.Chats.ReadAsync(lastId, cancellationToken).ConfigureAwait(false) : null;
-
-        if (chat is null)
-        {
-            OpenCharacterId = null;
-            ActivePersonaId = null;
-            ActiveWorldId = null;
-            ActiveProfileId = null;
-            ActiveBlueprintId = null;
-            return;
-        }
-
-        OpenCharacterId = chat.Character;
-        Character? rawCharacter = chat.Character is string charId && Slug.IsValidId(charId) ? await Data.Characters.ReadAsync(charId, cancellationToken).ConfigureAwait(false) : null;
-        ResolvedChatBlueprint resolved = await BlueprintEngine.ResolveChatAsync(Data, chat, rawCharacter, AppName, cancellationToken).ConfigureAwait(false);
-        ActiveProfileId = resolved.ProfileId;
-        ActiveBlueprintId = resolved.BlueprintId;
-        ActivePersonaId = ChatLibrary.ResolvePersonaId(Data, chat, resolved.Character, settings.Persona);
-        Persona? persona = ActivePersonaId is string personaId ? await Data.Personas.ReadAsync(personaId, cancellationToken).ConfigureAwait(false) : null;
-        var candidateWorld = resolved.Character?.World ?? persona?.World;
-        ActiveWorldId = candidateWorld is not null && Slug.IsValidId(candidateWorld) && Data.Worlds.Exists(candidateWorld) ? candidateWorld : null;
-    }
-
     protected override async Task OnLanguageChangedAsync(string language, CancellationToken cancellationToken)
     {
         await base.OnLanguageChangedAsync(language, cancellationToken).ConfigureAwait(false);
@@ -81,20 +47,16 @@ internal sealed partial class SchemaController : ShellController
     protected override void OnCardsLoaded()
         => RebuildGraph();
 
-    protected override async Task OnCardChangedAsync(CancellationToken cancellationToken)
+    protected override Task OnCardChangedAsync(CancellationToken cancellationToken)
     {
-        await ResolveLastChatActorsAsync(cancellationToken).ConfigureAwait(false);
         RebuildGraph();
+        return Task.CompletedTask;
     }
 
-    protected override async Task OnExternalDataChangedAsync(DataChangeKind kind, CancellationToken cancellationToken)
-    {
-        if ((kind & (DataChangeKind.Settings | DataChangeKind.Cards | DataChangeKind.Chats)) != 0)
-        {
-            await ResolveLastChatActorsAsync(cancellationToken).ConfigureAwait(false);
-            await Context.Runtime.InvokeAsync(RebuildGraph, cancellationToken).ConfigureAwait(false);
-        }
-    }
+    protected override Task OnExternalDataChangedAsync(DataChangeKind kind, CancellationToken cancellationToken)
+        => (kind & (DataChangeKind.Settings | DataChangeKind.Cards)) != 0
+            ? Context.Runtime.InvokeAsync(RebuildGraph, cancellationToken)
+            : Task.CompletedTask;
 
     private void RebuildGraph()
     {
@@ -108,60 +70,90 @@ internal sealed partial class SchemaController : ShellController
         StoredDocument<CharacterProfile>[] profiles = [.. KnownProfiles.OrderBy(static item => item.Document.Name, StringComparer.CurrentCultureIgnoreCase)];
         StoredDocument<Blueprint>[] blueprints = [.. KnownBlueprints.OrderBy(static item => item.Document.Name, StringComparer.CurrentCultureIgnoreCase)];
         HashSet<string> blueprintIds = [with(StringComparer.Ordinal), .. blueprints.Select(static stored => stored.Id)];
-        var defaultBlueprintId = blueprints.Length > 0 ? blueprints[0].Id : null;
-
-        Dictionary<string, List<UIGraphLink>> worldLinks = [with(StringComparer.Ordinal)];
-        Dictionary<string, List<UIGraphLink>> personaLinks = [with(StringComparer.Ordinal)];
-        Dictionary<string, List<UIGraphLink>> blueprintLinks = [with(StringComparer.Ordinal)];
+        Dictionary<string, string> personaWorlds = [with(StringComparer.Ordinal)];
 
         foreach (StoredDocument<Persona> stored in personas)
         {
-            if (stored.Document.World is string worldId && worldIds.Contains(worldId))
-                AddLink(worldLinks, worldId, WorldNodePrefix + worldId, PersonaNodePrefix + stored.Id);
+            if (stored.Document.World is string personaWorldId && worldIds.Contains(personaWorldId))
+                personaWorlds[stored.Id] = personaWorldId;
         }
+
+        var defaultBlueprintId = blueprints.Length > 0 ? blueprints[0].Id : null;
+        var characterLabel = Context.Translate("chatai.schema.kind.character") ?? "Character";
+        var personaLabel = Context.Translate("chatai.schema.kind.persona") ?? "Persona";
+        var profileLabel = Context.Translate("chatai.schema.kind.profile") ?? "Profile";
+        var defaultBadge = Context.Translate("chatai.persona.default") ?? "Default";
+        List<UIGraphNode> desired = [with(worlds.Length + personas.Length + characters.Length + profiles.Length + blueprints.Length)];
 
         foreach (StoredDocument<Character> stored in characters)
         {
-            var characterNodeId = CharacterNodePrefix + stored.Id;
-
-            if (stored.Document.World is string worldId && worldIds.Contains(worldId))
-                AddLink(worldLinks, worldId, WorldNodePrefix + worldId, characterNodeId);
-
+            var nodeId = CharacterNodePrefix + stored.Id;
+            List<UIGraphLink> links = [];
             var effectivePersonaId = stored.Document.Persona is string ownPersona && personaIds.Contains(ownPersona)
                 ? ownPersona
                 : defaultPersonaId;
+            var effectivePersonaWorldId = effectivePersonaId is not null && personaWorlds.TryGetValue(effectivePersonaId, out var personaWorld)
+                ? personaWorld
+                : null;
+
+            if (stored.Document.World is string worldId
+                && worldIds.Contains(worldId)
+                && !string.Equals(worldId, effectivePersonaWorldId, StringComparison.Ordinal))
+            {
+                links.Add(Link(nodeId, WorldNodePrefix + worldId));
+            }
 
             if (effectivePersonaId is not null)
-                AddLink(personaLinks, effectivePersonaId, PersonaNodePrefix + effectivePersonaId, characterNodeId);
+                links.Add(Link(nodeId, PersonaNodePrefix + effectivePersonaId));
+
+            desired.Add(new UIGraphNode(nodeId)
+            {
+                Title = stored.Document.Name,
+                Description = JoinKindAndTags(characterLabel, stored.Document.Tags),
+                Image = Pictures.CharacterThumbnailOf(stored.Id),
+                Icon = AppIcons.Outline(AppIcons.Chats),
+                Color = CharacterColor,
+                Links = [.. links]
+            });
         }
 
         foreach (StoredDocument<CharacterProfile> stored in profiles)
         {
-            var profileNodeId = ProfileNodePrefix + stored.Id;
+            var nodeId = ProfileNodePrefix + stored.Id;
+            List<UIGraphLink> links = [];
             var profileBlueprintId = stored.Document.Blueprint is string bpId && blueprintIds.Contains(bpId)
                 ? bpId
                 : defaultBlueprintId;
-
-            if (profileBlueprintId is not null)
-                AddLink(blueprintLinks, profileBlueprintId, BlueprintNodePrefix + profileBlueprintId, profileNodeId);
-
-            if (stored.Document.World is string worldId && worldIds.Contains(worldId))
-                AddLink(worldLinks, worldId, WorldNodePrefix + worldId, profileNodeId);
-
             var effectivePersonaId = stored.Document.Persona is string ownPersona && personaIds.Contains(ownPersona)
                 ? ownPersona
                 : defaultPersonaId;
+            var effectivePersonaWorldId = effectivePersonaId is not null && personaWorlds.TryGetValue(effectivePersonaId, out var personaWorld)
+                ? personaWorld
+                : null;
+
+            if (profileBlueprintId is not null)
+                links.Add(Link(nodeId, BlueprintNodePrefix + profileBlueprintId));
+
+            if (stored.Document.World is string worldId
+                && worldIds.Contains(worldId)
+                && !string.Equals(worldId, effectivePersonaWorldId, StringComparison.Ordinal))
+            {
+                links.Add(Link(nodeId, WorldNodePrefix + worldId));
+            }
 
             if (effectivePersonaId is not null)
-                AddLink(personaLinks, effectivePersonaId, PersonaNodePrefix + effectivePersonaId, profileNodeId);
-        }
+                links.Add(Link(nodeId, PersonaNodePrefix + effectivePersonaId));
 
-        var characterLabel = Context.Translate("chatai.schema.kind.character") ?? "Character";
-        var personaLabel = Context.Translate("chatai.schema.kind.persona") ?? "Persona";
-        var profileLabel = Context.Translate("chatai.schema.kind.profile") ?? "Profile";
-        var activeBadge = Context.Translate("chatai.chats.active") ?? "Active";
-        var defaultBadge = Context.Translate("chatai.persona.default") ?? "Default";
-        List<UIGraphNode> desired = [with(worlds.Length + personas.Length + characters.Length + profiles.Length + blueprints.Length)];
+            desired.Add(new UIGraphNode(nodeId)
+            {
+                Title = stored.Document.Name,
+                Description = JoinKindAndTags(profileLabel, stored.Document.Tags),
+                Image = Pictures.ProfileThumbnailOf(stored.Id),
+                Icon = AppIcons.Outline(AppIcons.Profile),
+                Color = BlueprintColor,
+                Links = [.. links]
+            });
+        }
 
         foreach (StoredDocument<Blueprint> stored in blueprints)
         {
@@ -175,8 +167,26 @@ internal sealed partial class SchemaController : ShellController
                 Description = blueprintKind,
                 Icon = AppIcons.Outline(AppIcons.Blueprint),
                 Color = BlueprintColor,
-                BadgeTitle = string.Equals(stored.Id, ActiveBlueprintId, StringComparison.Ordinal) ? activeBadge : null,
-                Links = blueprintLinks.TryGetValue(stored.Id, out List<UIGraphLink>? links) ? [.. links] : []
+                Links = []
+            });
+        }
+
+        foreach (StoredDocument<Persona> stored in personas)
+        {
+            var nodeId = PersonaNodePrefix + stored.Id;
+            UIGraphLink[] links = stored.Document.World is string worldId && worldIds.Contains(worldId)
+                ? [Link(nodeId, WorldNodePrefix + worldId)]
+                : [];
+
+            desired.Add(new UIGraphNode(nodeId)
+            {
+                Title = stored.Document.Name,
+                Description = JoinKindAndTags(personaLabel, stored.Document.Tags),
+                Image = Pictures.PersonaThumbnailOf(stored.Id),
+                Icon = AppIcons.Outline(AppIcons.Persona),
+                Color = PersonaColor,
+                BadgeTitle = string.Equals(stored.Id, DefaultPersonaId, StringComparison.Ordinal) ? defaultBadge : null,
+                Links = links
             });
         }
 
@@ -190,63 +200,9 @@ internal sealed partial class SchemaController : ShellController
             {
                 Title = stored.Document.Name,
                 Description = JoinKindAndTags(worldKind, stored.Document.Tags),
-                Image = Pictures.WorldAvatarOf(stored.Id),
+                Image = Pictures.WorldThumbnailOf(stored.Id),
                 Icon = AppIcons.Outline(AppIcons.Worlds),
                 Color = WorldColor,
-                BadgeTitle = string.Equals(stored.Id, ActiveWorldId, StringComparison.Ordinal) ? activeBadge : null,
-                Links = worldLinks.TryGetValue(stored.Id, out List<UIGraphLink>? links) ? [.. links] : []
-            });
-        }
-
-        foreach (StoredDocument<Persona> stored in personas)
-        {
-            var nodeId = PersonaNodePrefix + stored.Id;
-            var badge = string.Equals(stored.Id, ActivePersonaId, StringComparison.Ordinal)
-                ? activeBadge
-                : string.Equals(stored.Id, DefaultPersonaId, StringComparison.Ordinal)
-                    ? defaultBadge
-                    : null;
-
-            desired.Add(new UIGraphNode(nodeId)
-            {
-                Title = stored.Document.Name,
-                Description = JoinKindAndTags(personaLabel, stored.Document.Tags),
-                Image = Pictures.PersonaAvatarOf(stored.Id),
-                Icon = AppIcons.Outline(AppIcons.Persona),
-                Color = PersonaColor,
-                BadgeTitle = badge,
-                Links = personaLinks.TryGetValue(stored.Id, out List<UIGraphLink>? links) ? [.. links] : []
-            });
-        }
-
-        foreach (StoredDocument<Character> stored in characters)
-        {
-            var nodeId = CharacterNodePrefix + stored.Id;
-
-            desired.Add(new UIGraphNode(nodeId)
-            {
-                Title = stored.Document.Name,
-                Description = JoinKindAndTags(characterLabel, stored.Document.Tags),
-                Image = Pictures.CharacterAvatarOf(stored.Id),
-                Icon = AppIcons.Outline(AppIcons.Chats),
-                Color = CharacterColor,
-                BadgeTitle = string.Equals(stored.Id, OpenCharacterId, StringComparison.Ordinal) ? activeBadge : null,
-                Links = []
-            });
-        }
-
-        foreach (StoredDocument<CharacterProfile> stored in profiles)
-        {
-            var nodeId = ProfileNodePrefix + stored.Id;
-
-            desired.Add(new UIGraphNode(nodeId)
-            {
-                Title = stored.Document.Name,
-                Description = JoinKindAndTags(profileLabel, stored.Document.Tags),
-                Image = Pictures.ProfileAvatarOf(stored.Id),
-                Icon = AppIcons.Outline(AppIcons.Profile),
-                Color = BlueprintColor,
-                BadgeTitle = string.Equals(stored.Id, ActiveProfileId, StringComparison.Ordinal) ? activeBadge : null,
                 Links = []
             });
         }
@@ -264,16 +220,8 @@ internal sealed partial class SchemaController : ShellController
         EmptyVisibility = desired.Count > 0 ? UIVisibility.Collapsed : UIVisibility.Visible;
     }
 
-    private static void AddLink(Dictionary<string, List<UIGraphLink>> map, string ownerId, string fromNodeId, string toNodeId)
-    {
-        if (!map.TryGetValue(ownerId, out List<UIGraphLink>? list))
-        {
-            list = [];
-            map[ownerId] = list;
-        }
-
-        list.Add(new UIGraphLink($"{fromNodeId}->{toNodeId}", toNodeId, null));
-    }
+    private static UIGraphLink Link(string fromNodeId, string toNodeId)
+        => new($"{fromNodeId}->{toNodeId}", toNodeId, null);
 
     private static string JoinKindAndTags(string kind, IReadOnlyList<string> tags)
         => tags.Count == 0 ? kind : $"{kind} · {string.Join(", ", tags)}";

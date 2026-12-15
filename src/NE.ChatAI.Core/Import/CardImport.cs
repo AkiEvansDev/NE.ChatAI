@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using NE.ChatAI.Characters;
 using NE.ChatAI.Storage;
 
 namespace NE.ChatAI.Import;
@@ -28,7 +29,10 @@ public static class CardImport
 
         // The card's picture is the character's: the same bytes, until pictures are re-encoded on the way in.
         if (png)
+        {
+            PictureFiles.Delete(folder, CardPictures.AvatarThumbnail);
             await AtomicFile.WriteAsync(Path.Combine(folder, AvatarPng), file, cancellationToken).ConfigureAwait(false);
+        }
 
         return id;
     }

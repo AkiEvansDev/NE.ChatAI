@@ -66,17 +66,17 @@ internal sealed partial class BlueprintOptionRow : RecursiveObservable, IBindabl
     [RecursiveMember]
     public partial string OptionId { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string Label { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string Label { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string When { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string When { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string DefaultValue { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string DefaultValue { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string Text { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string Text { get; set; } = string.Empty;
 
     [RecursiveMember(false)]
     public List<BlueprintOptionPartRow> Parts { get; init; } = [];
@@ -95,6 +95,22 @@ internal sealed partial class BlueprintOptionRow : RecursiveObservable, IBindabl
             Text = Text,
             Parts = [.. Parts.Select(static part => part.Clone())]
         };
+
+    public void CopyFrom(BlueprintOptionRow source)
+    {
+        Header = source.Header;
+        Summary = source.Summary;
+        SearchText = source.SearchText;
+        OptionId = source.OptionId;
+        Label = source.Label;
+        When = source.When;
+        DefaultValue = source.DefaultValue;
+        Text = source.Text;
+        Parts.Clear();
+
+        for (var i = 0; i < source.Parts.Count; i++)
+            Parts.Add(source.Parts[i].Clone());
+    }
 
     public void RefreshPresentation(string fallbackTitle)
     {
@@ -183,58 +199,62 @@ internal sealed partial class BlueprintCategoryRow : RecursiveObservable, IBinda
     [RecursiveMember]
     public partial string SearchText { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string Key { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string Key { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string Title { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string Title { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string Kind { get; set; } = nameof(BlueprintCategoryKind.Variant);
+    [RecursiveMember(false)]
+    public string Kind { get; set; } = nameof(BlueprintCategoryKind.Variant);
 
-    [RecursiveMember]
-    public partial string Section { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string Section { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string Group { get; set; } = string.Empty;
+    // Named RowGroup rather than Group so TableComponent never treats category rows as grouped items.
+    [RecursiveMember(false)]
+    public string RowGroup { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string When { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string When { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial bool Required { get; set; } = true;
+    [RecursiveMember(false)]
+    public bool Required { get; set; } = true;
 
-    [RecursiveMember]
-    public partial bool Custom { get; set; }
+    [RecursiveMember(false)]
+    public bool Custom { get; set; }
 
-    [RecursiveMember]
-    public partial string DefaultValue { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string DefaultValue { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string Placeholder { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string Placeholder { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string ValueTemplate { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string ValueTemplate { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string RandomPool { get; set; } = string.Empty;
+    [RecursiveMember(false)]
+    public string RandomPool { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string Separator { get; set; } = nameof(BlueprintSeparator.Newline);
+    [RecursiveMember(false)]
+    public string Separator { get; set; } = nameof(BlueprintSeparator.Newline);
 
-    [RecursiveMember]
-    public partial decimal RandomMin { get; set; }
+    [RecursiveMember(false)]
+    public decimal RandomMin { get; set; }
 
-    [RecursiveMember]
-    public partial decimal RandomMax { get; set; } = 2;
+    [RecursiveMember(false)]
+    public decimal RandomMax { get; set; } = 2;
 
     [RecursiveMember(false)]
     public List<BlueprintOptionRow> Options { get; } = [];
 
-    public void RefreshPresentation(string fallbackTitle, string optionFallbackTitle)
+    public void RefreshPresentation(string fallbackTitle, string optionFallbackTitle, bool refreshOptions = true)
     {
-        for (var j = 0; j < Options.Count; j++)
-            Options[j].RefreshPresentation(optionFallbackTitle);
+        if (refreshOptions)
+        {
+            for (var j = 0; j < Options.Count; j++)
+                Options[j].RefreshPresentation(optionFallbackTitle);
+        }
 
         BlueprintCategoryKind parsedKind = ParseKind(Kind);
         Header = !string.IsNullOrWhiteSpace(Title) ? Title.Trim() : !string.IsNullOrWhiteSpace(Key) ? Key.Trim() : fallbackTitle;
@@ -251,8 +271,8 @@ internal sealed partial class BlueprintCategoryRow : RecursiveObservable, IBinda
         if (!string.IsNullOrWhiteSpace(Section))
             details.Add(Section.Trim());
 
-        if (!string.IsNullOrWhiteSpace(Group))
-            details.Add($"group: {Group.Trim()}");
+        if (!string.IsNullOrWhiteSpace(RowGroup))
+            details.Add($"group: {RowGroup.Trim()}");
 
         if (parsedKind != BlueprintCategoryKind.Value)
         {
@@ -276,7 +296,7 @@ internal sealed partial class BlueprintCategoryRow : RecursiveObservable, IBinda
             details.Add($"when: {When.Trim()}");
 
         Summary = string.Join(" · ", details);
-        SearchText = $"{Header} {Key} {Section} {Group} {When}";
+        SearchText = $"{Header} {Key} {Section} {RowGroup} {When}";
     }
 
     public static BlueprintCategoryKind ParseKind(string? raw)
@@ -575,7 +595,7 @@ internal sealed partial class BlueprintController : ShellController
                 Title = category.Title,
                 Kind = category.Kind.ToString(),
                 Section = category.Section ?? string.Empty,
-                Group = category.Group ?? string.Empty,
+                RowGroup = category.Group ?? string.Empty,
                 When = category.When ?? string.Empty,
                 Required = category.Required,
                 Custom = category.Custom,
@@ -840,7 +860,10 @@ internal sealed partial class BlueprintController : ShellController
     }
 
     [UICommand]
-    public async Task SaveBlueprintAsync(CancellationToken cancellationToken)
+    public Task SaveBlueprintAsync(CancellationToken cancellationToken)
+        => SaveBlueprintCoreAsync(cancellationToken);
+
+    private async Task SaveBlueprintCoreAsync(CancellationToken cancellationToken, string? singleCategoryId = null, bool refreshCategoryOptions = true)
     {
         if (BlueprintId is not string id || !Slug.IsValidId(id))
             return;
@@ -850,11 +873,36 @@ internal sealed partial class BlueprintController : ShellController
         for (var i = 0; i < BlueprintGreetings.Count; i++)
             BlueprintGreetings[i].RefreshHeader();
 
-        Blueprint built = BuildBlueprint();
-        RefreshCategoryRows();
+        HashSet<string>? adjustedCategoryIds = singleCategoryId is not null ? [with(StringComparer.Ordinal)] : null;
+        Blueprint built = BuildBlueprint(adjustedCategoryIds);
+
+        if (singleCategoryId is null)
+        {
+            RefreshCategoryRows();
+        }
+        else
+        {
+            var fallbackTitle = Context.Translate("chatai.card.untitled") ?? "Untitled";
+            var optionFallbackTitle = Context.Translate("chatai.blueprint.option.new") ?? "Option";
+
+            if (Categories.TryGet(singleCategoryId, out BlueprintCategoryRow? targetRow))
+                targetRow.RefreshPresentation(fallbackTitle, optionFallbackTitle, refreshOptions: refreshCategoryOptions);
+
+            if (adjustedCategoryIds is not null)
+            {
+                foreach (var adjustedId in adjustedCategoryIds)
+                {
+                    if (!string.Equals(adjustedId, singleCategoryId, StringComparison.Ordinal) && Categories.TryGet(adjustedId, out BlueprintCategoryRow? adjustedRow))
+                        adjustedRow.RefreshPresentation(fallbackTitle, optionFallbackTitle, refreshOptions: false);
+                }
+            }
+        }
+
         SetValidationDiagnostics(BlueprintEngine.Validate(built));
+        var panelVersionBefore = Data.PanelVersion;
         await Data.Blueprints.WriteAsync(id, built, cancellationToken).ConfigureAwait(false);
-        await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
+        PatchKnownBlueprint(id, built);
+        AdvanceLoadedPanelVersion(panelVersionBefore);
     }
 
     [UICommand]
@@ -865,22 +913,27 @@ internal sealed partial class BlueprintController : ShellController
         if (BlueprintId is not string id || !Slug.IsValidId(id) || await TakePictureAsync(BlueprintBackground, cancellationToken).ConfigureAwait(false) is not var (content, contentType))
             return;
 
+        var panelVersionBefore = Data.PanelVersion;
         await CardPictures.WriteAsync(Data.Blueprints, id, CardPictures.Background, content, contentType, cancellationToken).ConfigureAwait(false);
         BlueprintBackground.Show(Pictures.BlueprintBackgroundOf(id));
-        await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
+        AdvanceLoadedPanelVersion(panelVersionBefore);
+        OnCardsLoaded();
     }
 
     [UICommand]
-    public async Task RemoveBlueprintBackgroundAsync(CancellationToken cancellationToken)
+    public Task RemoveBlueprintBackgroundAsync()
     {
         using IDisposable originScope = TrackWriteOrigin();
 
         if (BlueprintId is not string id || !Slug.IsValidId(id))
-            return;
+            return Task.CompletedTask;
 
+        var panelVersionBefore = Data.PanelVersion;
         CardPictures.Delete(Data.Blueprints, id, CardPictures.Background);
         BlueprintBackground.Show(Pictures.BlueprintBackgroundOf(id));
-        await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
+        AdvanceLoadedPanelVersion(panelVersionBefore);
+        OnCardsLoaded();
+        return Task.CompletedTask;
     }
 
     [UICommand]
@@ -973,7 +1026,7 @@ internal sealed partial class BlueprintController : ShellController
             ? RefreshBlueprintGalleryAsync(blueprintId, cancellationToken)
             : Task.CompletedTask;
 
-    private Blueprint BuildBlueprint()
+    private Blueprint BuildBlueprint(HashSet<string>? adjustedCategoryIds = null)
     {
         List<BlueprintCategory> categories = [with(Categories.Count)];
         HashSet<string> usedKeys = [with(StringComparer.OrdinalIgnoreCase)];
@@ -981,6 +1034,7 @@ internal sealed partial class BlueprintController : ShellController
         for (var i = 0; i < Categories.Count; i++)
         {
             BlueprintCategoryRow row = Categories[i];
+            var previousKey = row.Key;
             var normalizedKey = BlueprintEngine.NormalizeKey(row.Key);
 
             if (normalizedKey.Length == 0 || BlueprintEngine.IsReservedKey(normalizedKey))
@@ -998,7 +1052,11 @@ internal sealed partial class BlueprintController : ShellController
                 suffix++;
             }
 
-            row.Key = uniqueKey;
+            if (!string.Equals(previousKey, uniqueKey, StringComparison.Ordinal))
+            {
+                row.Key = uniqueKey;
+                _ = adjustedCategoryIds?.Add(row.Id);
+            }
             BlueprintCategoryKind kind = BlueprintCategoryRow.ParseKind(row.Kind);
             var isName = string.Equals(uniqueKey, BlueprintEngine.NameKey, StringComparison.OrdinalIgnoreCase);
             var min = Math.Max(0, (int)row.RandomMin);
@@ -1067,7 +1125,7 @@ internal sealed partial class BlueprintController : ShellController
                 Title = string.IsNullOrWhiteSpace(row.Title) ? uniqueKey : row.Title.Trim(),
                 Kind = isName ? BlueprintCategoryKind.Value : kind,
                 Section = NullIfBlank(row.Section),
-                Group = isName ? null : NullIfBlank(row.Group),
+                Group = isName ? null : NullIfBlank(row.RowGroup),
                 When = isName ? null : NullIfBlank(row.When),
                 Required = isName || row.Required,
                 Custom = !isName && kind != BlueprintCategoryKind.Value && row.Custom,
@@ -1126,7 +1184,7 @@ internal sealed partial class BlueprintController : ShellController
         EditingTitle = row.Title;
         EditingKind = row.Kind;
         EditingSection = row.Section;
-        EditingGroup = row.Group;
+        EditingGroup = row.RowGroup;
         EditingWhen = row.When;
         EditingRequired = row.Required;
         EditingCustom = row.Custom;
@@ -1149,15 +1207,38 @@ internal sealed partial class BlueprintController : ShellController
         EditingOptionsVisibility = parsedKind != BlueprintCategoryKind.Value ? UIVisibility.Visible : UIVisibility.Collapsed;
     }
 
-    private void SyncEditingOptions(BlueprintCategoryRow row)
+    private void SyncEditingOptions(BlueprintCategoryRow row, bool refreshOptionPresentations = true)
     {
         var optionFallback = Context.Translate("chatai.blueprint.option.new") ?? "Option";
-        EditingOptions.Clear();
+        HashSet<string> kept = [with(StringComparer.Ordinal)];
+
+        for (var i = 0; i < row.Options.Count; i++)
+            _ = kept.Add(row.Options[i].Id);
+
+        for (var i = EditingOptions.Count - 1; i >= 0; i--)
+        {
+            if (!kept.Contains(EditingOptions[i].Id))
+                _ = EditingOptions.Remove(EditingOptions[i].Id);
+        }
 
         for (var i = 0; i < row.Options.Count; i++)
         {
-            row.Options[i].RefreshPresentation(optionFallback);
-            EditingOptions.Add(row.Options[i].Clone());
+            BlueprintOptionRow source = row.Options[i];
+
+            if (refreshOptionPresentations)
+                source.RefreshPresentation(optionFallback);
+
+            if (EditingOptions.TryGet(source.Id, out BlueprintOptionRow? existing))
+            {
+                existing.CopyFrom(source);
+
+                if (!string.Equals(EditingOptions[i].Id, source.Id, StringComparison.Ordinal))
+                    _ = EditingOptions.Move(source.Id, i);
+            }
+            else
+            {
+                EditingOptions.Insert(i, source.Clone());
+            }
         }
     }
 
@@ -1182,7 +1263,7 @@ internal sealed partial class BlueprintController : ShellController
         row.Title = EditingTitle;
         row.Kind = EditingKind;
         row.Section = EditingSection;
-        row.Group = EditingGroup;
+        row.RowGroup = EditingGroup;
         row.When = EditingWhen;
         row.Required = EditingRequired;
         row.Custom = EditingCustom;
@@ -1195,11 +1276,13 @@ internal sealed partial class BlueprintController : ShellController
         row.RandomMax = EditingRandomMax;
         RefreshEditingKindVisibilities();
 
-        await SaveBlueprintAsync(cancellationToken).ConfigureAwait(false);
+        await SaveBlueprintCoreAsync(cancellationToken, singleCategoryId: row.Id, refreshCategoryOptions: false).ConfigureAwait(false);
         EditingKey = row.Key;
         EditingRandomMin = row.RandomMin;
         EditingRandomMax = row.RandomMax;
-        SyncEditingOptions(row);
+
+        if (EditingOptions.Count != row.Options.Count)
+            SyncEditingOptions(row, refreshOptionPresentations: false);
     }
 
     [UICommand]
@@ -1240,8 +1323,11 @@ internal sealed partial class BlueprintController : ShellController
 
         BlueprintOptionRow added = CreateNextOptionRow(category);
         category.Options.Add(added);
-        await SaveBlueprintAsync(cancellationToken).ConfigureAwait(false);
-        SyncEditingOptions(category);
+        var optionFallback = Context.Translate("chatai.blueprint.option.new") ?? "Option";
+        added.RefreshPresentation(optionFallback);
+        await SaveBlueprintCoreAsync(cancellationToken, singleCategoryId: category.Id, refreshCategoryOptions: false).ConfigureAwait(false);
+        added.RefreshPresentation(optionFallback);
+        SyncEditingOptions(category, refreshOptionPresentations: false);
         BindEditingOption(added);
 
         return UICommandResult.Ok([new OpenDialogEffect(OptionDialogKey)]);
@@ -1401,9 +1487,20 @@ internal sealed partial class BlueprintController : ShellController
             option.Parts.Add(part.Clone());
         }
 
-        await SaveBlueprintAsync(cancellationToken).ConfigureAwait(false);
+        var optionFallback = Context.Translate("chatai.blueprint.option.new") ?? "Option";
+        option.RefreshPresentation(optionFallback);
+        var codeBeforeBuild = option.OptionId;
+        await SaveBlueprintCoreAsync(cancellationToken, singleCategoryId: category.Id, refreshCategoryOptions: false).ConfigureAwait(false);
+
+        if (!string.Equals(codeBeforeBuild, option.OptionId, StringComparison.Ordinal))
+            option.RefreshPresentation(optionFallback);
+
         EditingOptionCode = option.OptionId;
-        SyncEditingOptions(category);
+
+        if (EditingOptions.TryGet(option.Id, out BlueprintOptionRow? editingRow))
+            editingRow.CopyFrom(option);
+        else
+            SyncEditingOptions(category, refreshOptionPresentations: false);
     }
 
     [UICommand]
@@ -1441,8 +1538,8 @@ internal sealed partial class BlueprintController : ShellController
             return UICommandResult.Ok();
 
         category.Options.RemoveAt(index);
-        await SaveBlueprintAsync(cancellationToken).ConfigureAwait(false);
-        SyncEditingOptions(category);
+        _ = EditingOptions.Remove(optionId);
+        await SaveBlueprintCoreAsync(cancellationToken, singleCategoryId: category.Id, refreshCategoryOptions: false).ConfigureAwait(false);
 
         if (string.Equals(_editingOptionId, optionId, StringComparison.Ordinal))
         {

@@ -727,6 +727,7 @@ public static class DataArchive
         if (string.Equals(stem, CardPictures.Avatar, StringComparison.OrdinalIgnoreCase))
         {
             PictureFiles.Delete(cardFolder, CardPictures.Avatar);
+            PictureFiles.Delete(cardFolder, CardPictures.AvatarThumbnail);
             await AtomicFile.WriteAsync(Path.Combine(cardFolder, CardPictures.Avatar + ext), content, cancellationToken).ConfigureAwait(false);
         }
         else if (string.Equals(stem, CardPictures.Background, StringComparison.OrdinalIgnoreCase))

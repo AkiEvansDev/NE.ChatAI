@@ -9,18 +9,25 @@ internal static class CharacterView
             new TabsComponent("chatai-character-tabs")
                 .SetHeight(UILayoutLength.Fill())
                 .AddTab("card", "chatai.character.card",
-                    CardEditor.Scroll(
-                        UILayout.Stack(12,
-                            CardEditor.CreateHead(),
-                            UIForm.Row(
+                    new ContainerComponent()
+                        .SetHeight(UILayoutLength.Fill())
+                        .SetRow(1, UIGridUnit.Auto())
+                        .AddRow(UIGridUnit.Auto())
+                        .AddRow(UIGridUnit.Star())
+                        .AddChild(CardEditor.CreateHead()
+                            .SetMargin(UIThickness.All(0, 0, 0, 12))
+                            .SetPlacement(1, 1, 24, 1)
+                        )
+                        .AddChild(UIForm.Row(
                                 CardEditor.PersonaField("chatai.character.persona.hint"),
                                 CardEditor.WorldField("chatai.character.world.hint")
-                            ),
-                            CardEditor.Area<ShellController>("chatai.character.description", static x => x.CardDescription, 20, expandable: true),
-                            CardEditor.Area<ShellController>("chatai.character.personality", static x => x.CharacterPersonality, 6, expandable: true),
-                            CardEditor.Area<ShellController>("chatai.character.scenario", static x => x.CharacterScenario, 6, expandable: true)
+                            )
+                            .SetMargin(UIThickness.All(0, 0, 0, 12))
+                            .SetPlacement(1, 2, 24, 1)
                         )
-                    )
+                        .AddChild(CardEditor.FillArea<ShellController>("chatai.character.description", static x => x.CardDescription, expandable: true)
+                            .SetPlacement(1, 3, 24, 1)
+                        )
                 )
                 .AddTab("greetings", "chatai.character.greetings", CardEditor.Scroll(CreateGreetings()))
                 .AddTab("examples", "chatai.character.examples",
@@ -44,6 +51,8 @@ internal static class CharacterView
                     CardEditor.Scroll(
                         UILayout.Stack(12,
                             PictureFields.Background<ShellController>("chatai.character.background", "chatai.character.background.hint", static x => x.CharacterBackground, nameof(ShellController.SaveCharacterBackgroundAsync), nameof(ShellController.RemoveCharacterBackgroundAsync), static x => x.CardName, static x => x.CardAvatar.Value),
+                            CardEditor.Area<ShellController>("chatai.character.personality", static x => x.CharacterPersonality, 6, expandable: true),
+                            CardEditor.Area<ShellController>("chatai.character.scenario", static x => x.CharacterScenario, 6, expandable: true),
                             CardEditor.Area<ShellController>("chatai.character.authors-note", static x => x.CharacterAuthorsNote, 4, hint: "chatai.character.authors-note.hint"),
                             CardEditor.Area<ShellController>("chatai.character.post-history", static x => x.CharacterPostHistoryInstructions, 8, hint: "chatai.character.post-history.hint")
                         )

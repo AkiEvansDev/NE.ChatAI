@@ -115,16 +115,7 @@ internal sealed class ScenarioRunScope(IServiceProvider outer) : IServiceProvide
 
     private FrozenDictionary<string, string> BuildEffectiveMacros()
     {
-        Dictionary<string, string> map = [with(StringComparer.OrdinalIgnoreCase)];
-
-        if (BlueprintMacros is not null)
-        {
-            foreach (KeyValuePair<string, string> pair in BlueprintMacros)
-                map[pair.Key] = pair.Value;
-        }
-
-        map["char"] = CharacterName;
-        map["user"] = UserName;
+        Dictionary<string, string> map = Macros.BuildNames(CharacterName, UserName, BlueprintMacros);
         _ = map.TryAdd(BlueprintEngine.CardMacro, RawCardName.Length > 0 ? RawCardName : Character?.Name ?? CharacterName);
         _ = map.TryAdd(BlueprintEngine.BlueprintMacro, string.Empty);
 

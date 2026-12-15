@@ -65,11 +65,16 @@ internal sealed partial class ChatController
 
     private void ApplyChatLists(List<StoredDocument<Scenario>> orderedScenarios)
     {
-        ShowPersonas();
-        RefreshProfileExtra();
+        RefreshActorMenus();
         _knownScenarios = orderedScenarios;
         RebuildScenarioMenu();
         RefreshRealizedRecords();
+    }
+
+    private void RefreshActorMenus()
+    {
+        ShowPersonas();
+        RefreshProfileExtra();
     }
 
     private bool HasActiveChatProfile()

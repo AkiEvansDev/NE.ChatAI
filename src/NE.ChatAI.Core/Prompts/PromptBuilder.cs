@@ -204,19 +204,11 @@ public static class PromptBuilder
 
     private static Dictionary<string, string> BuildNames(string characterName, string userName, IReadOnlyDictionary<string, string>? extraMacros)
     {
-        Dictionary<string, string> names = [with(StringComparer.OrdinalIgnoreCase)];
+        Dictionary<string, string> names = Macros.BuildNames(characterName, userName, extraMacros);
+        _ = names.Remove("original");
 
-        if (extraMacros is not null)
-        {
-            foreach (KeyValuePair<string, string> pair in extraMacros)
-            {
-                if (!BlockOfMacro.ContainsKey(pair.Key) && !string.Equals(pair.Key, "original", StringComparison.OrdinalIgnoreCase))
-                    names[pair.Key] = pair.Value;
-            }
-        }
-
-        names["char"] = characterName;
-        names["user"] = userName;
+        foreach (var blockKey in BlockOfMacro.Keys)
+            _ = names.Remove(blockKey);
 
         return names;
     }

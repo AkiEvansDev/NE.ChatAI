@@ -17,6 +17,10 @@ internal sealed class PictureContent(DataFolder data, IUIContentAddressResolver 
     private const char PersonaPrefix = 'p';
     private const char WorldPrefix = 'w';
     private const char ProfilePrefix = 'r';
+    private const char CharacterThumbnailPrefix = 'C';
+    private const char PersonaThumbnailPrefix = 'P';
+    private const char WorldThumbnailPrefix = 'W';
+    private const char ProfileThumbnailPrefix = 'R';
     private const char BackgroundPrefix = 'b';
     private const char BlueprintBackgroundPrefix = 'm';
     private const char ChatBackgroundPrefix = 'h';
@@ -33,6 +37,9 @@ internal sealed class PictureContent(DataFolder data, IUIContentAddressResolver 
     public string? CharacterAvatarOf(string? characterId)
         => characterId is null ? null : AddressOf(CharacterPrefix, characterId, CardPictures.PathOf(data.Characters, characterId, CardPictures.Avatar));
 
+    public string? CharacterThumbnailOf(string? characterId)
+        => characterId is null ? null : AddressOf(CharacterThumbnailPrefix, characterId, CardPictures.PathOf(data.Characters, characterId, CardPictures.Avatar));
+
     private string? AddressOf(char prefix, string id, string? path)
         => KeyedAddressOf($"{prefix}{id}", path);
 
@@ -42,11 +49,20 @@ internal sealed class PictureContent(DataFolder data, IUIContentAddressResolver 
     public string? PersonaAvatarOf(string? personaId)
         => personaId is null ? null : AddressOf(PersonaPrefix, personaId, CardPictures.PathOf(data.Personas, personaId, CardPictures.Avatar));
 
+    public string? PersonaThumbnailOf(string? personaId)
+        => personaId is null ? null : AddressOf(PersonaThumbnailPrefix, personaId, CardPictures.PathOf(data.Personas, personaId, CardPictures.Avatar));
+
     public string? WorldAvatarOf(string? worldId)
         => worldId is null ? null : AddressOf(WorldPrefix, worldId, CardPictures.PathOf(data.Worlds, worldId, CardPictures.Avatar));
 
+    public string? WorldThumbnailOf(string? worldId)
+        => worldId is null ? null : AddressOf(WorldThumbnailPrefix, worldId, CardPictures.PathOf(data.Worlds, worldId, CardPictures.Avatar));
+
     public string? ProfileAvatarOf(string? profileId)
         => profileId is null ? null : AddressOf(ProfilePrefix, profileId, CardPictures.PathOf(data.Profiles, profileId, CardPictures.Avatar));
+
+    public string? ProfileThumbnailOf(string? profileId)
+        => profileId is null ? null : AddressOf(ProfileThumbnailPrefix, profileId, CardPictures.PathOf(data.Profiles, profileId, CardPictures.Avatar));
 
     public string? BackgroundOf(string? characterId, string? chatId = null, string? blueprintId = null)
         => ChatBackgroundOf(chatId) ?? CharacterBackgroundOf(characterId) ?? BlueprintBackgroundOf(blueprintId) ?? AppBackground();
@@ -200,17 +216,17 @@ internal sealed class PictureContent(DataFolder data, IUIContentAddressResolver 
         return null;
     }
 
-    public Task<UIContent?> ResolveAsync(UIContentRequest request, CancellationToken cancellationToken = default)
+    public async Task<UIContent?> ResolveAsync(UIContentRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
         if (!request.Session.IsAuthenticated)
-            return Task.FromResult<UIContent?>(null);
+            return null;
 
         var key = request.Key;
 
         if (key.Length >= 3 && key[0] == ImagePrefix)
-            return Task.FromResult(ResolveImageContent(key));
+            return ResolveImageContent(key);
 
         var end = key.IndexOf('/', StringComparison.Ordinal);
         var id = key.Length < 2 ? string.Empty : end < 1 ? key[1..] : key[1..end];
@@ -221,6 +237,10 @@ internal sealed class PictureContent(DataFolder data, IUIContentAddressResolver 
             PersonaPrefix => CardPictures.PathOf(data.Personas, id, CardPictures.Avatar),
             WorldPrefix => CardPictures.PathOf(data.Worlds, id, CardPictures.Avatar),
             ProfilePrefix => CardPictures.PathOf(data.Profiles, id, CardPictures.Avatar),
+            CharacterThumbnailPrefix => await CardPictures.ResolveAvatarThumbnailPathAsync(data.Characters, id, cancellationToken).ConfigureAwait(false),
+            PersonaThumbnailPrefix => await CardPictures.ResolveAvatarThumbnailPathAsync(data.Personas, id, cancellationToken).ConfigureAwait(false),
+            WorldThumbnailPrefix => await CardPictures.ResolveAvatarThumbnailPathAsync(data.Worlds, id, cancellationToken).ConfigureAwait(false),
+            ProfileThumbnailPrefix => await CardPictures.ResolveAvatarThumbnailPathAsync(data.Profiles, id, cancellationToken).ConfigureAwait(false),
             BackgroundPrefix => CardPictures.PathOf(data.Characters, id, CardPictures.Background),
             BlueprintBackgroundPrefix => CardPictures.PathOf(data.Blueprints, id, CardPictures.Background),
             ChatBackgroundPrefix => ChatPictures.PathOf(data, id),
@@ -228,7 +248,7 @@ internal sealed class PictureContent(DataFolder data, IUIContentAddressResolver 
             _ => null
         };
 
-        return Task.FromResult(OpenFileContent(path));
+        return OpenFileContent(path);
     }
 
     private UIContent? ResolveImageContent(string key)

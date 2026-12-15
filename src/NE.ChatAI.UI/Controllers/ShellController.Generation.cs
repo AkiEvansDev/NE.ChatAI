@@ -19,7 +19,10 @@ internal abstract partial class ShellController
 {
     public const string CustomOptionGroup = "custom";
 
+    private readonly record struct ModelDescriptionKey(string? ConnectionId, BackendKind Backend, Uri Address, string Model, string Secret);
+
     private static readonly TimeSpan ModelInfoTimeout = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan ModelDescriptionTtl = TimeSpan.FromMinutes(2);
 
     public static IReadOnlyList<OptionItem> SeedModes { get; } =
     [
@@ -29,6 +32,12 @@ internal abstract partial class ShellController
     ];
 
     private ActiveProfile? _profile;
+    private ModelDescriptionKey _describedModelKey;
+    private DateTimeOffset _describedModelAt;
+    private IReadOnlyList<BackendModel> _describedModels = [];
+    private string? _describedModelName;
+    private UIPhrase? _describedModelLine;
+    private ModelDescriptionKey? _describingModelKey;
 
     [RecursiveMember(false)]
     public RecursiveCollection<OptionItem> ConnectionOptions { get; } = [];
@@ -124,9 +133,7 @@ internal abstract partial class ShellController
     protected async Task LoadGenerationAsync(CancellationToken cancellationToken)
     {
         await LoadPresetsAsync(runtimeActive: true, cancellationToken).ConfigureAwait(false);
-
-        if (_profile?.Connection is { Address: not null } connection)
-            Context.Runtime.Start(lifetime => DescribeModelAsync(connection, lifetime));
+        StartDescribeModelIfNeeded();
     }
 
     protected async Task LoadPresetsAsync(bool runtimeActive, CancellationToken cancellationToken)
@@ -260,17 +267,25 @@ internal abstract partial class ShellController
 
         BackendCapabilities capabilities = profile.Capabilities;
         var configuredModel = profile.Connection.Model?.Trim() ?? string.Empty;
+        var hasCachedDescription = TryGetModelDescriptionKey(profile, out ModelDescriptionKey key) && HasFreshModelDescription(key);
 
         ActiveModelId = configuredModel;
-        FillModels(ActiveModelOptions, [], configuredModel);
+        FillModels(ActiveModelOptions, hasCachedDescription ? _describedModels : [], configuredModel);
         ModelSelectorVisibility = capabilities.RequiresModel ? UIVisibility.Visible : UIVisibility.Collapsed;
         FormatSelectorVisibility = capabilities.PromptMode == PromptMode.Text ? UIVisibility.Visible : UIVisibility.Collapsed;
         ExtendedSamplersVisibility = profile.Connection.Backend == BackendKind.KoboldCpp || profile.Connection.ExtendedSamplers
             ? UIVisibility.Visible
             : UIVisibility.Collapsed;
 
-        if (capabilities.RequiresModel && configuredModel.Length > 0)
+        if (hasCachedDescription)
+        {
+            ModelName = _describedModelName;
+            ModelLine = _describedModelLine;
+        }
+        else if (capabilities.RequiresModel && configuredModel.Length > 0)
+        {
             ModelName = ShortModelName(configuredModel);
+        }
 
         Thinking = profile.ThinkingEnabled;
         ThinkingAvailable = profile.ThinkingAvailable;
@@ -292,21 +307,83 @@ internal abstract partial class ShellController
     protected virtual Task OnProfileLoadedAsync(ActiveProfile? profile, bool runtimeActive, CancellationToken cancellationToken)
         => Task.CompletedTask;
 
-    private async Task DescribeModelAsync(ConnectionProfile connection, CancellationToken lifetime)
+    protected void StartDescribeModelIfNeeded()
     {
-        (var model, UIPhrase? line, _, _, IReadOnlyList<BackendModel> models) = await QueryModelAsync(connection, refreshCatalog: false, lifetime).ConfigureAwait(false);
-
-        await Context.Runtime.InvokeAsync(() =>
+        if (!TryGetModelDescriptionKey(_profile, out ModelDescriptionKey key)
+            || HasFreshModelDescription(key)
+            || _describingModelKey == key)
         {
-            if (_profile?.Connection.Address != connection.Address || _profile?.Connection.Backend != connection.Backend)
-                return;
+            return;
+        }
 
-            if (BackendCapabilities.Of(connection.Backend).RequiresModel)
-                FillModels(ActiveModelOptions, models, _profile.Connection.Model);
+        ConnectionProfile connection = _profile!.Connection;
+        _describingModelKey = key;
+        Context.Runtime.Start(lifetime => DescribeModelAsync(connection, key, lifetime));
+    }
 
-            ModelName = model;
-            ModelLine = line;
-        }, lifetime).ConfigureAwait(false);
+    private static bool TryGetModelDescriptionKey(ActiveProfile? profile, out ModelDescriptionKey key)
+    {
+        if (profile?.Connection.Address is not Uri address)
+        {
+            key = default;
+            return false;
+        }
+
+        key = new ModelDescriptionKey(
+            profile.ConnectionId,
+            profile.Connection.Backend,
+            address,
+            profile.Connection.Model?.Trim() ?? string.Empty,
+            profile.Connection.Secret?.Trim() ?? string.Empty
+        );
+        return true;
+    }
+
+    private bool HasFreshModelDescription(ModelDescriptionKey key)
+        => _describedModelAt != default
+            && _describedModelKey == key
+            && DateTimeOffset.UtcNow - _describedModelAt < ModelDescriptionTtl;
+
+    private void CacheModelDescription(ModelDescriptionKey key, IReadOnlyList<BackendModel> models, string? modelName, UIPhrase? modelLine)
+    {
+        _describedModelKey = key;
+        _describedModels = models;
+        _describedModelName = modelName;
+        _describedModelLine = modelLine;
+        _describedModelAt = DateTimeOffset.UtcNow;
+    }
+
+    private async Task DescribeModelAsync(ConnectionProfile connection, ModelDescriptionKey key, CancellationToken lifetime)
+    {
+        try
+        {
+            (var model, UIPhrase? line, _, UIColorStyle style, IReadOnlyList<BackendModel> models) = await QueryModelAsync(connection, refreshCatalog: false, lifetime).ConfigureAwait(false);
+
+            await Context.Runtime.InvokeAsync(() =>
+            {
+                if (_describingModelKey == key)
+                    _describingModelKey = null;
+
+                if (style == UIColorStyle.Success)
+                    CacheModelDescription(key, models, model, line);
+                else if (_describedModelKey == key)
+                    _describedModelAt = default;
+
+                if (!TryGetModelDescriptionKey(_profile, out ModelDescriptionKey activeKey) || activeKey != key)
+                    return;
+
+                if (BackendCapabilities.Of(connection.Backend).RequiresModel)
+                    FillModels(ActiveModelOptions, models, _profile!.Connection.Model);
+
+                ModelName = model;
+                ModelLine = line;
+            }, lifetime).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (_describingModelKey == key)
+                _describingModelKey = null;
+        }
     }
 
     protected async Task<(string? Model, UIPhrase? Line, UIPhrase Toast, UIColorStyle Style, IReadOnlyList<BackendModel> Models)> QueryModelAsync(ConnectionProfile connection, bool refreshCatalog, CancellationToken cancellationToken)
@@ -413,6 +490,7 @@ internal abstract partial class ShellController
                     ModelName = null;
 
                 ModelLine = new UIPhrase("chatai.backend.unreachable");
+                _describedModelAt = default;
                 return;
             }
 
@@ -425,14 +503,14 @@ internal abstract partial class ShellController
                     ? UIPhrase.Of("chatai.model.line", ("model", model), ("context", context))
                     : UIPhrase.Text(model);
             }
+
+            if (TryGetModelDescriptionKey(_profile, out ModelDescriptionKey activeKey))
+                CacheModelDescription(activeKey, _describedModelKey == activeKey ? _describedModels : [], ModelName, ModelLine);
         }, cancellationToken);
 
     [UICommand]
     public void LoadGenerationPanel()
-    {
-        if (_profile?.Connection is { Address: not null } connection)
-            Context.Runtime.Start(lifetime => DescribeModelAsync(connection, lifetime));
-    }
+        => StartDescribeModelIfNeeded();
 
     [UICommand]
     public async Task SelectConnectionAsync(CancellationToken cancellationToken)
@@ -467,6 +545,16 @@ internal abstract partial class ShellController
 
             ModelName = model;
             ModelLine = line;
+
+            if (TryGetModelDescriptionKey(_profile, out ModelDescriptionKey activeKey)
+                && _profile!.Connection.Address == connection.Address
+                && _profile.Connection.Backend == connection.Backend)
+            {
+                if (style == UIColorStyle.Success)
+                    CacheModelDescription(activeKey, models, model, line);
+                else
+                    _describedModelAt = default;
+            }
         }
 
         return UICommandResult.Ok([new ShowNotificationEffect(toast, style)]);

@@ -17,30 +17,106 @@ public enum TagScope
     Profile
 }
 
-/// <summary>A tag known to the application: its name and its colour, written as the UI writes one; none, and it is drawn plain.</summary>
-public sealed record KnownTag(string Name, string? Color);
+/// <summary>A tag known to the application: its name, its colour (none when drawn plain), and how many cards carry it.</summary>
+public sealed record KnownTag(string Name, string? Color, int Count = 0);
 
 /// <summary>Lists, adds, recolours, renames and deletes card tags per <see cref="TagScope"/>, matching names case-insensitively.</summary>
 public static class TagCatalog
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
 
-    /// <summary>Every tag known for <paramref name="scope"/>, by name, each with its colour.</summary>
+    /// <summary>Orders distinct <paramref name="tags"/> by persisted catalog order first, then alphabetically.</summary>
+    public static IReadOnlyList<string> Order(IEnumerable<string> tags, IReadOnlyList<TagStyle> styles)
+    {
+        ArgumentNullException.ThrowIfNull(tags);
+        ArgumentNullException.ThrowIfNull(styles);
+
+        Dictionary<string, string> present = [with(Names)];
+
+        foreach (var tag in tags)
+            _ = present.TryAdd(tag, tag);
+
+        if (present.Count <= 1)
+            return [.. present.Values];
+
+        List<string> ordered = [with(present.Count)];
+        HashSet<string> placed = [with(Names)];
+
+        for (var i = 0; i < styles.Count; i++)
+        {
+            if (present.TryGetValue(styles[i].Name, out var carried) && placed.Add(carried))
+                ordered.Add(carried);
+        }
+
+        if (ordered.Count < present.Count)
+        {
+            List<string> rest = [];
+
+            foreach (var tag in present.Values)
+            {
+                if (placed.Add(tag))
+                    rest.Add(tag);
+            }
+
+            rest.Sort(StringComparer.CurrentCultureIgnoreCase);
+            ordered.AddRange(rest);
+        }
+
+        return ordered;
+    }
+
+    /// <summary>Every tag known for <paramref name="scope"/>, in persisted catalog order followed by unstyled carried tags alphabetically.</summary>
     public static async Task<IReadOnlyList<KnownTag>> ListAsync(DataFolder data, TagScope scope, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(data);
 
         AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
         IReadOnlyList<string> carried = await CarriedAsync(data, scope, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<TagStyle> styles = StylesOf(settings, scope);
+
+        return Compose(styles, carried);
+    }
+
+    /// <summary>Combines persisted <paramref name="styles"/> (in order) with <paramref name="carried"/> card tags (alphabetically after styled entries).</summary>
+    public static IReadOnlyList<KnownTag> Compose(IReadOnlyList<TagStyle> styles, IEnumerable<string> carried)
+    {
+        ArgumentNullException.ThrowIfNull(styles);
+        ArgumentNullException.ThrowIfNull(carried);
+
+        List<string> styledOrder = [with(styles.Count)];
         Dictionary<string, KnownTag> known = [with(Names)];
 
-        foreach (TagStyle style in StylesOf(settings, scope))
-            _ = known.TryAdd(style.Name, new KnownTag(style.Name, style.Color));
+        foreach (TagStyle style in styles)
+        {
+            if (known.TryAdd(style.Name, new KnownTag(style.Name, style.Color)))
+                styledOrder.Add(style.Name);
+        }
+
+        List<string> unstyled = [];
 
         foreach (var tag in carried)
-            _ = known.TryAdd(tag, new KnownTag(tag, null));
+        {
+            if (known.TryGetValue(tag, out KnownTag? existing))
+            {
+                known[tag] = existing with { Count = existing.Count + 1 };
+            }
+            else
+            {
+                known[tag] = new KnownTag(tag, null, 1);
+                unstyled.Add(tag);
+            }
+        }
 
-        return [.. known.Values.OrderBy(static tag => tag.Name, StringComparer.CurrentCultureIgnoreCase)];
+        unstyled.Sort(StringComparer.CurrentCultureIgnoreCase);
+        List<KnownTag> result = [with(styledOrder.Count + unstyled.Count)];
+
+        for (var i = 0; i < styledOrder.Count; i++)
+            result.Add(known[styledOrder[i]]);
+
+        for (var i = 0; i < unstyled.Count; i++)
+            result.Add(known[unstyled[i]]);
+
+        return result;
     }
 
     private static async Task<IReadOnlyList<string>> CarriedAsync(DataFolder data, TagScope scope, CancellationToken cancellationToken)
@@ -55,7 +131,7 @@ public static class TagCatalog
     {
         DocumentListing<T> cards = await store.ListAsync(cancellationToken).ConfigureAwait(false);
 
-        return [.. cards.Items.SelectMany(static stored => stored.Document.Tags)];
+        return [.. cards.Items.SelectMany(static stored => stored.Document.Tags.Distinct(Names))];
     }
 
     private static IReadOnlyList<TagStyle> StylesOf(AppSettings settings, TagScope scope)
@@ -92,7 +168,7 @@ public static class TagCatalog
             _ => settings with { Tags = styles }
         };
 
-    /// <summary>Keeps <paramref name="color"/> as the tag's colour in <paramref name="scope"/>; none, and it is drawn plain.</summary>
+    /// <summary>Keeps <paramref name="color"/> as the tag's colour in <paramref name="scope"/> while preserving its catalog order; none, and it is drawn plain.</summary>
     public static async Task SetColorAsync(DataFolder data, TagScope scope, string name, string? color, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(data);
@@ -104,11 +180,32 @@ public static class TagCatalog
 
         AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
         IReadOnlyList<TagStyle> styles = StylesOf(settings, scope);
+        List<TagStyle> updated = [with(styles.Count + 1)];
+        var replaced = false;
 
-        await data.WriteSettingsAsync(WithStyles(settings, scope, [.. styles.Where(style => !Names.Equals(style.Name, name)), new TagStyle(name, color)]), cancellationToken).ConfigureAwait(false);
+        for (var i = 0; i < styles.Count; i++)
+        {
+            if (Names.Equals(styles[i].Name, name))
+            {
+                if (!replaced)
+                {
+                    updated.Add(new TagStyle(styles[i].Name, color));
+                    replaced = true;
+                }
+            }
+            else
+            {
+                updated.Add(styles[i]);
+            }
+        }
+
+        if (!replaced)
+            updated.Add(new TagStyle(name, color));
+
+        await data.WriteSettingsAsync(WithStyles(settings, scope, updated), cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Renames <paramref name="from"/> to <paramref name="to"/> across all cards and styles in <paramref name="scope"/>, merging when <paramref name="to"/> already exists.</summary>
+    /// <summary>Renames <paramref name="from"/> to <paramref name="to"/> across all cards and styles in <paramref name="scope"/>, preserving order or merging when <paramref name="to"/> already exists.</summary>
     public static async Task<bool> RenameAsync(DataFolder data, TagScope scope, string from, string to, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(data);
@@ -128,9 +225,89 @@ public static class TagCatalog
 
         TagStyle? target = styles.FirstOrDefault(style => Names.Equals(style.Name, to) && !Names.Equals(style.Name, from));
         TagStyle renamed = new(to, target?.Color ?? source?.Color);
+        List<TagStyle> updated = [with(styles.Count + 1)];
+        var placed = false;
 
-        await data.WriteSettingsAsync(WithStyles(settings, scope, [.. styles.Where(style => !Names.Equals(style.Name, from) && !Names.Equals(style.Name, to)), renamed]), cancellationToken).ConfigureAwait(false);
+        for (var i = 0; i < styles.Count; i++)
+        {
+            TagStyle style = styles[i];
+
+            if (target is not null)
+            {
+                if (Names.Equals(style.Name, from))
+                    continue;
+
+                if (Names.Equals(style.Name, to))
+                {
+                    if (!placed)
+                    {
+                        updated.Add(renamed);
+                        placed = true;
+                    }
+
+                    continue;
+                }
+            }
+            else if (Names.Equals(style.Name, from))
+            {
+                if (!placed)
+                {
+                    updated.Add(renamed);
+                    placed = true;
+                }
+
+                continue;
+            }
+
+            updated.Add(style);
+        }
+
+        if (!placed)
+            updated.Add(renamed);
+
+        await data.WriteSettingsAsync(WithStyles(settings, scope, updated), cancellationToken).ConfigureAwait(false);
         await RetagScopeAsync(data, scope, from, to, cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+
+    /// <summary>Moves <paramref name="name"/> to <paramref name="targetIndex"/> in <paramref name="scope"/>'s catalog order.</summary>
+    public static async Task<bool> MoveAsync(DataFolder data, TagScope scope, string name, int targetIndex, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        name = name.Trim();
+
+        if (name.Length == 0)
+            return false;
+
+        IReadOnlyList<KnownTag> current = await ListAsync(data, scope, cancellationToken).ConfigureAwait(false);
+        var fromIndex = -1;
+
+        for (var i = 0; i < current.Count; i++)
+        {
+            if (Names.Equals(current[i].Name, name))
+            {
+                fromIndex = i;
+                break;
+            }
+        }
+
+        if (fromIndex < 0)
+            return false;
+
+        var bounded = Math.Clamp(targetIndex, 0, current.Count - 1);
+
+        if (fromIndex == bounded)
+            return false;
+
+        List<TagStyle> reordered = [.. current.Select(static tag => new TagStyle(tag.Name, tag.Color))];
+        TagStyle moved = reordered[fromIndex];
+        reordered.RemoveAt(fromIndex);
+        reordered.Insert(bounded, moved);
+
+        AppSettings settings = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
+        await data.WriteSettingsAsync(WithStyles(settings, scope, reordered), cancellationToken).ConfigureAwait(false);
 
         return true;
     }

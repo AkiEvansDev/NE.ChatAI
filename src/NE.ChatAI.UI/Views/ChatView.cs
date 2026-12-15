@@ -488,5 +488,8 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .SetPlacement(1, 2, 24, 1)
                 ),
             width: UIColumnWidth.Wide
-        );
+        ) with
+        {
+            CloseOnBackdrop = false
+        };
 }

@@ -32,6 +32,13 @@ internal sealed partial class ProfileParamItem : RecursiveObservable, IBindableI
 /// <summary>One reactive category row rendered inside a profile editor or chat-start assembly dialog.</summary>
 internal sealed partial class ProfileFieldItem : RecursiveObservable, IBindableItem, IContentItem
 {
+    public const string SectionVariant = "section";
+    public const string ValueVariant = "value";
+    public const string SingleVariant = "single";
+    public const string SingleExtraVariant = "single-extra";
+    public const string MultiVariant = "multi";
+    public const string MultiExtraVariant = "multi-extra";
+
     public static readonly UIResponsive<UIGridPlacement> Span24 = UIResponsive<UIGridPlacement>.Create(new UIGridPlacement(1, 1, 24, 1));
     public static readonly UIResponsive<UIGridPlacement> Span12 = UIResponsive<UIGridPlacement>.Create(new UIGridPlacement(1, 1, 24, 1), md: new UIGridPlacement(1, 1, 12, 1));
     public static readonly UIResponsive<UIGridPlacement> Span8 = UIResponsive<UIGridPlacement>.Create(new UIGridPlacement(1, 1, 24, 1), md: new UIGridPlacement(1, 1, 8, 1));
@@ -49,10 +56,10 @@ internal sealed partial class ProfileFieldItem : RecursiveObservable, IBindableI
     public BlueprintCategoryKind Kind { get; set; }
 
     [RecursiveMember]
-    public partial UIResponsive<UIGridPlacement> Placement { get; set; } = Span24;
+    public partial string TemplateKind { get; set; } = SingleVariant;
 
     [RecursiveMember]
-    public partial UIVisibility SectionVisibility { get; set; } = UIVisibility.Collapsed;
+    public partial UIResponsive<UIGridPlacement> Placement { get; set; } = Span24;
 
     [RecursiveMember]
     public partial string SectionTitle { get; set; } = string.Empty;
@@ -64,22 +71,13 @@ internal sealed partial class ProfileFieldItem : RecursiveObservable, IBindableI
     public partial string Placeholder { get; set; } = string.Empty;
 
     [RecursiveMember]
-    public partial UIVisibility ValueVisibility { get; set; } = UIVisibility.Collapsed;
-
-    [RecursiveMember]
     public partial string TextValue { get; set; } = string.Empty;
 
     [RecursiveMember]
     public partial UIVisibility RandomVisibility { get; set; } = UIVisibility.Collapsed;
 
     [RecursiveMember]
-    public partial UIVisibility SingleVisibility { get; set; } = UIVisibility.Collapsed;
-
-    [RecursiveMember]
     public partial string SelectedOption { get; set; } = string.Empty;
-
-    [RecursiveMember]
-    public partial UIVisibility MultiVisibility { get; set; } = UIVisibility.Collapsed;
 
     [RecursiveMember]
     public partial IReadOnlyList<string> SelectedOptions { get; set; } = [];
@@ -293,12 +291,9 @@ internal abstract partial class ShellController
             if (category is null)
             {
                 row.IsSection = true;
+                row.TemplateKind = ProfileFieldItem.SectionVariant;
                 row.SectionTitle = sectionHeading;
-                row.SectionVisibility = UIVisibility.Visible;
-                row.ValueVisibility = UIVisibility.Collapsed;
                 row.RandomVisibility = UIVisibility.Collapsed;
-                row.SingleVisibility = UIVisibility.Collapsed;
-                row.MultiVisibility = UIVisibility.Collapsed;
                 row.ParamsVisibility = UIVisibility.Collapsed;
                 row.CustomVisibility = UIVisibility.Collapsed;
                 row.Options.Clear();
@@ -346,17 +341,20 @@ internal abstract partial class ShellController
 
     private static void PopulateProfileFieldRow(ProfileFieldItem row, BlueprintCategory category, BlueprintSelection? selection, IReadOnlySet<string> validOptionIds)
     {
+        var hasExtras = category.Kind != BlueprintCategoryKind.Value
+            && (category.Custom || category.Options.Any(static opt => opt.HasValueInput));
         row.IsSection = false;
         row.Kind = category.Kind;
+        row.TemplateKind = category.Kind switch
+        {
+            BlueprintCategoryKind.Value => ProfileFieldItem.ValueVariant,
+            BlueprintCategoryKind.Multi => hasExtras ? ProfileFieldItem.MultiExtraVariant : ProfileFieldItem.MultiVariant,
+            _ => hasExtras ? ProfileFieldItem.SingleExtraVariant : ProfileFieldItem.SingleVariant
+        };
         row.SectionTitle = string.Empty;
-        row.SectionVisibility = UIVisibility.Collapsed;
         row.Title = string.IsNullOrWhiteSpace(category.Title) ? category.Key : category.Title;
         row.Placeholder = category.Placeholder ?? category.Default ?? string.Empty;
-
-        row.ValueVisibility = category.Kind == BlueprintCategoryKind.Value ? UIVisibility.Visible : UIVisibility.Collapsed;
         row.RandomVisibility = category.Kind == BlueprintCategoryKind.Value && category.Random.Count > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
-        row.SingleVisibility = category.Kind == BlueprintCategoryKind.Variant ? UIVisibility.Visible : UIVisibility.Collapsed;
-        row.MultiVisibility = category.Kind == BlueprintCategoryKind.Multi ? UIVisibility.Visible : UIVisibility.Collapsed;
         row.CustomVisibility = category.Kind != BlueprintCategoryKind.Value && category.Custom ? UIVisibility.Visible : UIVisibility.Collapsed;
         row.CustomNote = selection?.Custom ?? string.Empty;
 
@@ -560,11 +558,14 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task UpdateProfileFieldAsync(CancellationToken cancellationToken)
     {
-        CaptureSelectionsFromRows();
-        RebuildProfileFields(CurrentProfileFormName());
-
         if (_profileFormMode == ProfileFormMode.CardEditor)
+        {
             await SaveCardAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        CaptureSelectionsFromRows();
+        RebuildProfileFields(StartProfileName);
     }
 
     [UICommand]
@@ -573,9 +574,7 @@ internal abstract partial class ShellController
         if (_profileFormMode != ProfileFormMode.CardEditor)
             return;
 
-        CaptureSelectionsFromRows();
         _activeProfileBlueprintId = CardBlueprintId == NoBlueprint || string.IsNullOrWhiteSpace(CardBlueprintId) ? null : CardBlueprintId;
-        RebuildProfileFields(CardName);
         await SaveCardAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -593,16 +592,16 @@ internal abstract partial class ShellController
         {
             if (blueprint.HasNameCategory && !string.IsNullOrWhiteSpace(randomName))
                 StartProfileName = randomName;
+
+            RebuildProfileFields(StartProfileName);
+            return;
         }
-        else if (string.IsNullOrWhiteSpace(CardName) && !string.IsNullOrWhiteSpace(randomName))
-        {
+
+        if (string.IsNullOrWhiteSpace(CardName) && !string.IsNullOrWhiteSpace(randomName))
             CardName = randomName;
-        }
 
-        RebuildProfileFields(CurrentProfileFormName());
-
-        if (_profileFormMode == ProfileFormMode.CardEditor)
-            await SaveCardAsync(cancellationToken).ConfigureAwait(false);
+        RebuildProfileFields(CardName);
+        await SaveCardAsync(cancellationToken).ConfigureAwait(false);
     }
 
     [UICommand]
@@ -630,10 +629,17 @@ internal abstract partial class ShellController
         CaptureSelectionsFromRows();
         var picked = category.Random[RandomNumberGenerator.GetInt32(category.Random.Count)].Trim();
         _profileSelections[category.Key] = new BlueprintSelection { Value = picked };
-        RebuildProfileFields(CurrentProfileFormName());
 
         if (_profileFormMode == ProfileFormMode.CardEditor)
+        {
+            if (CardProfileFields.TryGet(category.Key, out ProfileFieldItem? editedRow))
+                editedRow.TextValue = picked;
+
             await SaveCardAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        RebuildProfileFields(StartProfileName);
     }
 
     protected UICommandResult OpenCreateProfileDialog(string? preferredBlueprintId = null)

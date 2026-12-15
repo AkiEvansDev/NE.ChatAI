@@ -185,12 +185,10 @@ internal static class SettingsEditors
                     .ShownWhen(backend, nameof(BackendKind.OpenAIChat))
             ),
             Card("chatai.settings.connection.context",
+                contextAuto,
                 UIForm.Row(
-                    contextAuto,
                     Number("chatai.generation.context.length", static x => x.Connection.Draft.ContextValue, SettingsController.ConnectionKind, 512, 1048576, 1024)
-                        .DisabledWhen(contextAuto)
-                ),
-                UIForm.Row(
+                        .DisabledWhen(contextAuto),
                     Number("chatai.settings.connection.trim-percent", static x => x.Connection.Draft.ContextTrimPercent, SettingsController.ConnectionKind, 10, 100, 2),
                     Number("chatai.settings.connection.trim-batch", static x => x.Connection.Draft.ContextTrimBatch, SettingsController.ConnectionKind, 2, 256, 2)
                 )

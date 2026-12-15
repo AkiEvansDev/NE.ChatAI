@@ -80,20 +80,15 @@ internal static class TagBadges
         };
     }
 
-    public static void Fill(RecursiveCollection<TagBadge> badges, IEnumerable<string> tags, IReadOnlyDictionary<string, UIThemeColor> colors)
+    public static void Fill(RecursiveCollection<TagBadge> badges, IEnumerable<string> tags, IReadOnlyList<TagStyle> styles, IReadOnlyDictionary<string, UIThemeColor> colors)
     {
         ArgumentNullException.ThrowIfNull(badges);
         ArgumentNullException.ThrowIfNull(tags);
+        ArgumentNullException.ThrowIfNull(styles);
         ArgumentNullException.ThrowIfNull(colors);
 
-        List<string> ordered = [];
-        HashSet<string> kept = [with(StringComparer.Ordinal)];
-
-        foreach (var tag in tags)
-        {
-            if (kept.Add(tag))
-                ordered.Add(tag);
-        }
+        IReadOnlyList<string> ordered = TagCatalog.Order(tags, styles);
+        HashSet<string> kept = [with(StringComparer.Ordinal), .. ordered];
 
         for (var i = badges.Count - 1; i >= 0; i--)
         {

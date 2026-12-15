@@ -97,6 +97,17 @@ internal static class CardEditor
             );
     }
 
+    public static ContainerComponent DialogShell(IVisualComponent body, ContainerComponent footer)
+        => new ContainerComponent()
+            .SetHeight(UILayoutLength.Fill())
+            .SetRow(1, UIGridUnit.Star())
+            .AddRow(UIGridUnit.Auto())
+            .AddChild(Scroll(body).SetPlacement(1, 1, 24, 1))
+            .AddChild(footer
+                .SetMargin(UIThickness.All(0, 12, 0, 0))
+                .SetPlacement(1, 2, 24, 1)
+            );
+
     // Bleed margin preserves focus rings and switch halos inside full-height dialog tabs.
     public static ScrollContainerComponent Scroll(IVisualComponent content)
         => new ScrollContainerComponent()
@@ -173,7 +184,10 @@ internal static class CardEditor
                     .SetSize(UISize.Small)
                     .OnClick(nameof(ShellController.AskDeleteEditingCard))
             ]
-        );
+        ) with
+        {
+            CloseOnBackdrop = false
+        };
 
     private static TextComponent TokensCaption(Expression<Func<ShellController, object?>> tokens)
         => UIText.Caption()
@@ -192,37 +206,71 @@ internal static class CardEditor
 
     // Color opacity allows resetting alpha to 0 to restore the default untinted badge.
     private static UIDialog CreateTagsDialog()
-        => UIDialogs.Create(ShellController.TagsDialogKey, "chatai.tags.title", UILayout.Stack(12,
-                new TextInputComponent()
-                    .SetTitle("chatai.tags.new")
-                    .BindValue<ShellController>(static x => x.NewTag)
-                    .OnEnter(nameof(ShellController.AddTagAsync))
-                    .AddTrailingAction(UIIconButtons.Add().OnClick(nameof(ShellController.AddTagAsync))),
-                new ItemsViewComponent()
+    {
+        TextComponent nameText = UIText.Body()
+            .SetTitleWrap(false)
+            .SetRenamable(true)
+            .BindTitle<TagRow>(static x => x.Name, UIBindingScope.Relative)
+            .BindRenamedTitle<TagRow>(static x => x.Name, UIBindingScope.Relative)
+            .AsContent(TextComponent.TitleProperty)
+            .OnRename(nameof(ShellController.RenameTagAsync), UIAction.ArgCurrentItemKey("tag"));
+
+        return UIDialogs.Create(ShellController.TagsDialogKey, "chatai.tags.title", UILayout.Stack(12,
+                new TextInputComponent(ShellController.TagsSearchId)
+                    .SetSearch()
+                    .SetDebounceMilliseconds(200)
+                    .AddTrailingAction(UIIconButtons.New()
+                        .SetTooltip("chatai.tags.new")
+                        .OnClick(nameof(ShellController.AddTagAsync))
+                    ),
+                new TableComponent(ShellController.TagsTableId)
                     .SetVerticalScroll(UIScrollMode.Disabled)
+                    .SetRowHoverable(true)
+                    .SetDraggable(true)
+                    .SetDragHandle(true)
+                    .SetDragHandlePlacement(UIDragHandlePlacement.Start)
                     .BindItems<ShellController>(static x => x.AllTags)
-                    .SetSpacing(8)
-                    .ConfigureDefaultEmptyTemplate(empty => empty.SetTitle("chatai.tags.none").SetTitleWrap(true))
-                    .SetTemplate(new ContainerComponent()
-                        .SetColumn(1, UIGridUnit.Auto())
-                        .AddChild(new ColorInputComponent()
+                    .FilterBy<TagRow>(ShellController.TagsSearchId, IInputComponent.ValueProperty, static x => x.Name)
+                    .ConfigureDefaultEmptyTemplate(static empty => empty.SetTitle("chatai.tags.none").Muted().SetTitleWrap(true))
+                    .AddColumn(
+                        "chatai.tags.column.color",
+                        new ColorInputComponent()
                             .AsSwatch()
+                            .SetAppearance(UIInputAppearance.Ghost)
+                            .SetSize(UISize.Small)
                             .SetShowOpacity(true)
+                            .SetAccessibleName("chatai.tags.column.color")
                             .BindValue<TagRow>(static x => x.Color, UIBindingScope.Relative)
                             .OnChange(nameof(ShellController.SaveTagColorAsync), UIAction.ArgCurrentItemKey("tag"))
                             .SetVerticalAlignment(UIAlignment.Center)
-                            .SetMargin(UIThickness.All(0, 0, 12, 0))
-                            .SetPlacement(1, 1, 1, 1)
-                        )
-                        .AddChild(new TextInputComponent()
-                            .BindValue<TagRow>(static x => x.Name, UIBindingScope.Relative)
-                            .OnChange(nameof(ShellController.RenameTagAsync), UIAction.ArgCurrentItemKey("tag"))
-                            .AddTrailingAction(UIIconButtons.Delete().OnClick(nameof(ShellController.AskDeleteTag), UIAction.ArgCurrentItemKey("tag")))
-                            .SetVerticalAlignment(UIAlignment.Center)
-                            .SetPlacement(2, 1, 23, 1)
-                        )
                     )
+                    .AddColumn("chatai.tags.column.name", nameText, width: UIGridUnit.Star(1), key: "name")
+                    .SetRowHeaderColumn("name")
+                    .AddColumn(
+                        "chatai.tags.column.count",
+                        UIText.Caption()
+                            .Muted()
+                            .SetTitleWrap(false)
+                            .BindTitle<TagRow>(static x => x.Count, UIBindingScope.Relative)
+                            .AsContent(TextComponent.TitleProperty),
+                        alignment: UITextAlignment.End
+                    )
+                    .AddColumn(
+                        UIPhrase.Text(string.Empty),
+                        UILayout.Row(0,
+                                UIIconButtons.Rename()
+                                    .SetSize(UISize.Small)
+                                    .InteractOn(EventNames.Click, new RenameItemEffect(nameText)),
+                                UIIconButtons.Delete()
+                                    .SetSize(UISize.Small)
+                                    .OnClick(nameof(ShellController.AskDeleteTag), UIAction.ArgCurrentItemKey("tag"))
+                            )
+                            .SetHorizontalAlignment(UIAlignment.End),
+                        alignment: UITextAlignment.End
+                    )
+                    .OnItemMoveWithItemKey(nameof(ShellController.MoveTagAsync), "tag", "index")
             ),
             width: UIColumnWidth.Form
         );
+    }
 }

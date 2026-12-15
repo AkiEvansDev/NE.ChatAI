@@ -11,6 +11,40 @@ public static class Macros
     private const string Close = "}}";
     private const string TrimMarker = "\u0001trim\u0001";
 
+    /// <summary>Builds a case-insensitive macro table with <c>char</c>, <c>user</c>, and <paramref name="extraMacros"/>, expanding nested <c>{{char}}</c>/<c>{{user}}</c> references inside extra macro values.</summary>
+    public static Dictionary<string, string> BuildNames(string? characterName, string? userName, IReadOnlyDictionary<string, string>? extraMacros = null)
+    {
+        Dictionary<string, string> names = [with(StringComparer.OrdinalIgnoreCase)];
+
+        if (extraMacros is not null)
+        {
+            foreach (KeyValuePair<string, string> pair in extraMacros)
+                names[pair.Key] = pair.Value;
+        }
+
+        names["char"] = characterName ?? string.Empty;
+        names["user"] = userName ?? string.Empty;
+
+        if (extraMacros is { Count: > 0 })
+        {
+            Dictionary<string, string> snapshot = new(names, StringComparer.OrdinalIgnoreCase);
+
+            foreach (KeyValuePair<string, string> pair in extraMacros)
+            {
+                if (string.Equals(pair.Key, "char", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(pair.Key, "user", StringComparison.OrdinalIgnoreCase)
+                    || !pair.Value.Contains(Open, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                names[pair.Key] = Render(pair.Value, snapshot);
+            }
+        }
+
+        return names;
+    }
+
     /// <summary>Renders <paramref name="template"/> against case-insensitive <paramref name="values"/>, leaving unknown macros literal.</summary>
     public static string Render(string template, IReadOnlyDictionary<string, string> values, Action<string, string>? used = null)
     {

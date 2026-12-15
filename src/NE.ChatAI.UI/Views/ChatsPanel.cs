@@ -26,7 +26,7 @@ internal static class ChatsPanel
     private static StackPanelComponent CreateCharacterTitle()
         => UILayout.Row(8,
                 UIIconButtons.Back().SetSize(UISize.Small).SetVerticalAlignment(UIAlignment.Center).OnClick(nameof(ShellController.ShowCharacterList)),
-                Avatar<ShellController>(static x => x.PanelCharacter.Avatar, UIBindingScope.Root, HeaderAvatarSize),
+                Avatar<ShellController>(static x => x.PanelCharacter.Avatar, UIBindingScope.Root, HeaderAvatarSize, lazy: false),
                 new TextComponent()
                     .BindTitle<ShellController>(static x => x.PanelCharacter.Name)
                     .BindTooltip<ShellController>(static x => x.PanelCharacter.Name)
@@ -38,14 +38,17 @@ internal static class ChatsPanel
             .SetMinHeight(UILayoutLength.Absolute(HeaderAvatarSize))
             .SetGlyphEdge(UIAlignment.Start);
 
-    private static ImageComponent Avatar<TSource>(Expression<Func<TSource, object?>> source, UIBindingScope scope, double size = AvatarSize)
-        => new ImageComponent()
+    private static ImageComponent Avatar<TSource>(Expression<Func<TSource, object?>> source, UIBindingScope scope, double size = AvatarSize, bool lazy = true)
+    {
+        ImageComponent image = new ImageComponent()
             .BindSource(source, scope)
             .SetAltText("chatai.chat.avatar")
-            .SetLazy(false)
             .SetShape(UIShape.Circle)
             .SetWidth(UILayoutLength.Absolute(size))
             .SetVerticalAlignment(UIAlignment.Center);
+
+        return lazy ? image : image.SetLazy(false);
+    }
 
     public static ButtonGroupComponent CreateSubheader()
         => new ButtonGroupComponent(ListSwitchId)

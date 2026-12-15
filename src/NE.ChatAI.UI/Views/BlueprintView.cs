@@ -126,6 +126,7 @@ internal sealed class BlueprintView : ShellView, IUIViewDefinition
                 .SetRowHoverable(true)
                 .SetDraggable(true)
                 .SetDragHandle(true)
+                .SetDragHandlePlacement(UIDragHandlePlacement.Start)
                 .BindItems<BlueprintController>(static x => x.Categories)
                 .FilterBy<BlueprintCategoryRow>(BlueprintController.CategorySearchId, IInputComponent.ValueProperty, static x => x.SearchText)
                 .ConfigureDefaultEmptyTemplate(static empty => empty.SetTitle("chatai.blueprint.categories.none").Muted().SetTitleWrap(true))
@@ -401,7 +402,10 @@ internal sealed class BlueprintView : ShellView, IUIViewDefinition
                 )
             ),
             width: UIColumnWidth.Wide
-        );
+        ) with
+        {
+            CloseOnBackdrop = false
+        };
 
     private static StackPanelComponent CreateOptionsSection()
         => UILayout.Stack(10,
@@ -418,6 +422,7 @@ internal sealed class BlueprintView : ShellView, IUIViewDefinition
                 .SetRowHoverable(true)
                 .SetDraggable(true)
                 .SetDragHandle(true)
+                .SetDragHandlePlacement(UIDragHandlePlacement.Start)
                 .BindItems<BlueprintController>(static x => x.EditingOptions)
                 .FilterBy<BlueprintOptionRow>(BlueprintController.OptionSearchId, IInputComponent.ValueProperty, static x => x.SearchText)
                 .ConfigureDefaultEmptyTemplate(static empty => empty.SetTitle("chatai.blueprint.options.none").Muted().SetTitleWrap(true))
@@ -459,63 +464,71 @@ internal sealed class BlueprintView : ShellView, IUIViewDefinition
         );
 
     private static UIDialog CreateOptionDialog()
-        => UIDialogs.Create(
+        => UIDialogs.Fill(
             BlueprintController.OptionDialogKey,
             "chatai.blueprint.option.item",
-            UILayout.Stack(12,
-                UIForm.Row(
-                    new TextInputComponent()
-                        .SetTitle("chatai.blueprint.option.label")
-                        .BindValue<BlueprintController>(static x => x.EditingOptionLabel)
-                        .OnChange(nameof(BlueprintController.SaveEditingOptionAsync)),
-                    new TextInputComponent()
-                        .SetTitle("chatai.blueprint.option.id")
-                        .SetPlaceholder("chatai.blueprint.option.id.placeholder")
-                        .BindValue<BlueprintController>(static x => x.EditingOptionCode)
-                        .OnChange(nameof(BlueprintController.SaveEditingOptionAsync))
-                ),
-                UIForm.Row(
-                    new TextInputComponent()
-                        .SetTitle("chatai.blueprint.option.when")
-                        .SetPlaceholder("chatai.blueprint.when.placeholder")
-                        .BindValue<BlueprintController>(static x => x.EditingOptionWhen)
-                        .OnChange(nameof(BlueprintController.SaveEditingOptionAsync)),
-                    new TextInputComponent()
-                        .SetTitle("chatai.blueprint.option.default")
-                        .SetPlaceholder("chatai.blueprint.option.default.placeholder")
-                        .BindValue<BlueprintController>(static x => x.EditingOptionDefault)
-                        .OnChange(nameof(BlueprintController.SaveEditingOptionAsync))
-                ),
-                SettingsEditors.MacroInput("chatai.blueprint.option.text", 5)
-                    .BindValue<BlueprintController>(static x => x.EditingOptionText)
-                    .OnChange(nameof(BlueprintController.SaveEditingOptionAsync)),
-                UILayout.Ends(
-                    UIText.Caption("chatai.blueprint.option.parts").Muted().SetVerticalAlignment(UIAlignment.Center),
-                    UIButtons.Ghost("chatai.blueprint.option.part.add", UIStandardAction.Add.Icon)
-                        .SetSize(UISize.Small)
-                        .OnClick(nameof(BlueprintController.AddEditingOptionPart))
-                ),
-                new ItemsViewComponent()
-                    .SetVerticalScroll(UIScrollMode.Disabled)
-                    .SetSpacing(10)
-                    .SetShowEmptyTemplate(false)
-                    .BindItems<BlueprintController>(static x => x.EditingOptionParts)
-                    .SetTemplate(SettingsEditors.MacroInput(null, 5)
-                        .Editable<BlueprintOptionPartRow>(static x => x.PartKey, UIBindingScope.Relative, nameof(BlueprintController.SaveEditingOptionAsync))
-                        .AsContent(CodeInputComponent.TitleProperty)
-                        .SetHeaderAction(UIIconButtons.Delete()
-                            .SetSize(UISize.Small)
-                            .OnClick(nameof(BlueprintController.RemoveEditingOptionPartAsync), UIAction.ArgCurrentItemKey("partId"))
-                        )
-                        .BindValue<BlueprintOptionPartRow>(static x => x.Text, UIBindingScope.Relative)
-                        .OnChange(nameof(BlueprintController.SaveEditingOptionAsync))
+            CardEditor.DialogShell(
+                UILayout.Stack(12,
+                    UIForm.Row(
+                        new TextInputComponent()
+                            .SetTitle("chatai.blueprint.option.label")
+                            .BindValue<BlueprintController>(static x => x.EditingOptionLabel)
+                            .OnChange(nameof(BlueprintController.SaveEditingOptionAsync)),
+                        new TextInputComponent()
+                            .SetTitle("chatai.blueprint.option.id")
+                            .SetPlaceholder("chatai.blueprint.option.id.placeholder")
+                            .BindValue<BlueprintController>(static x => x.EditingOptionCode)
+                            .OnChange(nameof(BlueprintController.SaveEditingOptionAsync))
                     ),
-                UIButtons.Primary(UIStandardAction.Done)
-                    .OnClick(nameof(BlueprintController.CloseOptionDialogAsync))
-                    .SetHorizontalAlignment(UIAlignment.End)
+                    UIForm.Row(
+                        new TextInputComponent()
+                            .SetTitle("chatai.blueprint.option.when")
+                            .SetPlaceholder("chatai.blueprint.when.placeholder")
+                            .BindValue<BlueprintController>(static x => x.EditingOptionWhen)
+                            .OnChange(nameof(BlueprintController.SaveEditingOptionAsync)),
+                        new TextInputComponent()
+                            .SetTitle("chatai.blueprint.option.default")
+                            .SetPlaceholder("chatai.blueprint.option.default.placeholder")
+                            .BindValue<BlueprintController>(static x => x.EditingOptionDefault)
+                            .OnChange(nameof(BlueprintController.SaveEditingOptionAsync))
+                    ),
+                    SettingsEditors.MacroInput("chatai.blueprint.option.text", 5, expandable: true)
+                        .BindValue<BlueprintController>(static x => x.EditingOptionText)
+                        .OnChange(nameof(BlueprintController.SaveEditingOptionAsync)),
+                    UILayout.Ends(
+                        UIText.Caption("chatai.blueprint.option.parts").Muted().SetVerticalAlignment(UIAlignment.Center),
+                        UIButtons.Ghost("chatai.blueprint.option.part.add", UIStandardAction.Add.Icon)
+                            .SetSize(UISize.Small)
+                            .OnClick(nameof(BlueprintController.AddEditingOptionPart))
+                    ),
+                    new ItemsViewComponent()
+                        .SetVerticalScroll(UIScrollMode.Disabled)
+                        .SetSpacing(10)
+                        .SetShowEmptyTemplate(false)
+                        .BindItems<BlueprintController>(static x => x.EditingOptionParts)
+                        .SetTemplate(SettingsEditors.MacroInput(null, 5, expandable: true)
+                            .Editable<BlueprintOptionPartRow>(static x => x.PartKey, UIBindingScope.Relative, nameof(BlueprintController.SaveEditingOptionAsync))
+                            .AsContent(CodeInputComponent.TitleProperty)
+                            .SetHeaderAction(UIIconButtons.Delete()
+                                .SetSize(UISize.Small)
+                                .OnClick(nameof(BlueprintController.RemoveEditingOptionPartAsync), UIAction.ArgCurrentItemKey("partId"))
+                            )
+                            .BindValue<BlueprintOptionPartRow>(static x => x.Text, UIBindingScope.Relative)
+                            .OnChange(nameof(BlueprintController.SaveEditingOptionAsync))
+                        )
+                ),
+                new ContainerComponent()
+                    .AddChild(UIButtons.Primary(UIStandardAction.Done)
+                        .OnClick(nameof(BlueprintController.CloseOptionDialogAsync))
+                        .SetHorizontalAlignment(UIAlignment.End)
+                        .SetPlacement(1, 1, 24, 1)
+                    )
             ),
             width: UIColumnWidth.Wide
-        );
+        ) with
+        {
+            CloseOnBackdrop = false
+        };
 
     private static UIDialog CreateMarkdownDialog()
         => UIDialogs.Fill(
@@ -540,5 +553,8 @@ internal sealed class BlueprintView : ShellView, IUIViewDefinition
                     .SetPlacement(1, 2, 24, 1)
                 ),
             width: UIColumnWidth.Wide
-        );
+        ) with
+        {
+            CloseOnBackdrop = false
+        };
 }

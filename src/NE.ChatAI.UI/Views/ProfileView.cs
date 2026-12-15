@@ -23,12 +23,8 @@ internal static class ProfileView
                         CardEditor.PersonaField("chatai.character.persona.hint"),
                         CardEditor.WorldField("chatai.character.world.hint")
                     ),
-                    UILayout.Ends(
-                        UIText.Note("chatai.profile.editor.hint"),
-                        UIButtons.Ghost("chatai.profile.randomize", AppIcons.Outline(AppIcons.Randomize))
-                            .SetSize(UISize.Small)
-                            .OnClick(nameof(ShellController.RandomizeProfileFormAsync))
-                    ).BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility),
+                    UIText.Note("chatai.profile.editor.hint")
+                        .BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility),
                     CreateUnconfiguredBanner(),
                     CreateFieldsList(static x => x.CardProfileFields).BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility),
                     CreatePreviewFold().BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility)
@@ -40,7 +36,7 @@ internal static class ProfileView
         => UIDialogs.Fill(
             ShellController.BlueprintStartDialogKey,
             "chatai.profile.new-name",
-            CreateDialogShell(
+            CardEditor.DialogShell(
                 UILayout.Stack(12,
                     new SelectComponent()
                         .SetTitle("chatai.blueprint.select")
@@ -86,18 +82,10 @@ internal static class ProfileView
                     .SetMargin(UIThickness.All(0, 0, 4, 0))
                     .BindTitle<ShellController>(static x => x.StartTokens)
             ]
-        );
-
-    private static ContainerComponent CreateDialogShell(IVisualComponent body, ContainerComponent footer)
-        => new ContainerComponent()
-            .SetHeight(UILayoutLength.Fill())
-            .SetRow(1, UIGridUnit.Star())
-            .AddRow(UIGridUnit.Auto())
-            .AddChild(CardEditor.Scroll(body).SetPlacement(1, 1, 24, 1))
-            .AddChild(footer
-                .SetMargin(UIThickness.All(0, 12, 0, 0))
-                .SetPlacement(1, 2, 24, 1)
-            );
+        ) with
+        {
+            CloseOnBackdrop = false
+        };
 
     private static ContainerComponent CreateStartHead()
         => new ContainerComponent()
@@ -171,17 +159,24 @@ internal static class ProfileView
             .SetSpacing(12)
             .SetShowEmptyTemplate(false)
             .BindItems(items)
-            .SetTemplate(CreateFieldRow());
+            .SetTemplateKeyProperty<ProfileFieldItem>(static x => x.TemplateKind)
+            .AddTemplateVariant(ProfileFieldItem.SectionVariant, CreateSectionRow())
+            .AddTemplateVariant(ProfileFieldItem.ValueVariant, CreateValueRow())
+            .AddTemplateVariant(ProfileFieldItem.SingleVariant, CreateSingleRow())
+            .AddTemplateVariant(ProfileFieldItem.SingleExtraVariant, CreateSingleExtraRow())
+            .AddTemplateVariant(ProfileFieldItem.MultiVariant, CreateMultiRow())
+            .AddTemplateVariant(ProfileFieldItem.MultiExtraVariant, CreateMultiExtraRow());
 
-    private static StackPanelComponent CreateFieldRow()
-    {
-        TextComponent sectionHeading = UIText.Subtitle()
+    private static TextComponent CreateSectionRow()
+        => UIText.Subtitle()
             .BindTitle<ProfileFieldItem>(static x => x.SectionTitle, UIBindingScope.Relative)
             .AsContent(TextComponent.TitleProperty)
             .SetMargin(UIThickness.All(0, 6, 0, 0))
-            .BindVisibility<ProfileFieldItem>(static x => x.SectionVisibility, UIBindingScope.Relative);
+            .SetPlacement(1, 1, 24, 1)
+            .BindPlacement<ProfileFieldItem>(static x => x.Placement, UIBindingScope.Relative);
 
-        TextInputComponent valueInput = new TextInputComponent()
+    private static TextInputComponent CreateValueRow()
+        => new TextInputComponent()
             .BindTitle<ProfileFieldItem>(static x => x.Title, UIBindingScope.Relative)
             .BindPlaceholder<ProfileFieldItem>(static x => x.Placeholder, UIBindingScope.Relative)
             .AsContent(TextInputComponent.TitleProperty, TextInputComponent.PlaceholderProperty)
@@ -192,26 +187,35 @@ internal static class ProfileView
                 .BindVisibility<ProfileFieldItem>(static x => x.RandomVisibility, UIBindingScope.Relative)
                 .OnClick(nameof(ShellController.RandomizeProfileFieldAsync), UIAction.ArgCurrentItemKey("fieldKey"))
             )
-            .BindVisibility<ProfileFieldItem>(static x => x.ValueVisibility, UIBindingScope.Relative);
+            .SetVerticalAlignment(UIAlignment.Start)
+            .SetPlacement(1, 1, 24, 1)
+            .BindPlacement<ProfileFieldItem>(static x => x.Placement, UIBindingScope.Relative);
 
-        SelectComponent singleSelect = new SelectComponent()
+    private static SelectComponent CreateSingleRow()
+        => CreateSingleSelect()
+            .SetVerticalAlignment(UIAlignment.Start)
+            .SetPlacement(1, 1, 24, 1)
+            .BindPlacement<ProfileFieldItem>(static x => x.Placement, UIBindingScope.Relative);
+
+    private static SelectComponent CreateSingleSelect()
+        => new SelectComponent()
             .BindTitle<ProfileFieldItem>(static x => x.Title, UIBindingScope.Relative)
             .AsContent(SelectComponent.TitleProperty)
             .BindOptions<ProfileFieldItem>(static x => x.Options, UIBindingScope.Relative)
             .BindValue<ProfileFieldItem>(static x => x.SelectedOption, UIBindingScope.Relative)
-            .OnChange(nameof(ShellController.UpdateProfileFieldAsync))
-            .BindVisibility<ProfileFieldItem>(static x => x.SingleVisibility, UIBindingScope.Relative);
+            .OnChange(nameof(ShellController.UpdateProfileFieldAsync));
 
-        MultiSelectComponent multiSelect = new MultiSelectComponent()
-            .BindTitle<ProfileFieldItem>(static x => x.Title, UIBindingScope.Relative)
-            .AsContent(MultiSelectComponent.TitleProperty)
-            .SetPlaceholder("chatai.profile.multi.placeholder")
-            .BindOptions<ProfileFieldItem>(static x => x.Options, UIBindingScope.Relative)
-            .BindValue<ProfileFieldItem>(static x => x.SelectedOptions, UIBindingScope.Relative)
-            .OnChange(nameof(ShellController.UpdateProfileFieldAsync))
-            .BindVisibility<ProfileFieldItem>(static x => x.MultiVisibility, UIBindingScope.Relative);
+    private static StackPanelComponent CreateSingleExtraRow()
+        => UILayout.Stack(6,
+                CreateSingleSelect(),
+                CreateParamsList(),
+                CreateCustomInput()
+            )
+            .SetPlacement(1, 1, 24, 1)
+            .BindPlacement<ProfileFieldItem>(static x => x.Placement, UIBindingScope.Relative);
 
-        ItemsViewComponent paramList = new ItemsViewComponent()
+    private static ItemsViewComponent CreateParamsList()
+        => new ItemsViewComponent()
             .SetVerticalScroll(UIScrollMode.Disabled)
             .SetSpacing(8)
             .SetShowEmptyTemplate(false)
@@ -225,24 +229,37 @@ internal static class ProfileView
             )
             .BindVisibility<ProfileFieldItem>(static x => x.ParamsVisibility, UIBindingScope.Relative);
 
-        TextAreaComponent customInput = new TextAreaComponent()
+    private static TextAreaComponent CreateCustomInput()
+        => new TextAreaComponent()
             .SetRows(2)
             .SetPlaceholder("chatai.profile.custom.placeholder")
             .BindValue<ProfileFieldItem>(static x => x.CustomNote, UIBindingScope.Relative)
             .OnChange(nameof(ShellController.UpdateProfileFieldAsync))
             .BindVisibility<ProfileFieldItem>(static x => x.CustomVisibility, UIBindingScope.Relative);
 
-        return UILayout.Stack(6,
-                sectionHeading,
-                valueInput,
-                singleSelect,
-                multiSelect,
-                paramList,
-                customInput
+    private static MultiSelectComponent CreateMultiRow()
+        => CreateMultiSelect()
+            .SetVerticalAlignment(UIAlignment.Start)
+            .SetPlacement(1, 1, 24, 1)
+            .BindPlacement<ProfileFieldItem>(static x => x.Placement, UIBindingScope.Relative);
+
+    private static MultiSelectComponent CreateMultiSelect()
+        => new MultiSelectComponent()
+            .BindTitle<ProfileFieldItem>(static x => x.Title, UIBindingScope.Relative)
+            .AsContent(MultiSelectComponent.TitleProperty)
+            .SetPlaceholder("chatai.profile.multi.placeholder")
+            .BindOptions<ProfileFieldItem>(static x => x.Options, UIBindingScope.Relative)
+            .BindValue<ProfileFieldItem>(static x => x.SelectedOptions, UIBindingScope.Relative)
+            .OnChange(nameof(ShellController.UpdateProfileFieldAsync));
+
+    private static StackPanelComponent CreateMultiExtraRow()
+        => UILayout.Stack(6,
+                CreateMultiSelect(),
+                CreateParamsList(),
+                CreateCustomInput()
             )
             .SetPlacement(1, 1, 24, 1)
             .BindPlacement<ProfileFieldItem>(static x => x.Placement, UIBindingScope.Relative);
-    }
 
     private static ExpanderComponent CreatePreviewFold()
         => UIPage.Fold("chatai.profile.preview", false,

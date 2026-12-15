@@ -39,7 +39,8 @@ internal static class ChatStatisticsDialogs
             trailing: [CreateScopeSwitch()]
         ) with
         {
-            Height = UIResponsive<UILayoutLength>.Create(UILayoutLength.Fill())
+            Height = UIResponsive<UILayoutLength>.Create(UILayoutLength.Fill()),
+            CloseOnBackdrop = false
         };
 
     private static ButtonGroupComponent CreateRangeSwitch()
@@ -180,6 +181,7 @@ internal static class ChatStatisticsDialogs
             trailing: [CreateDetailSwitch()]
         ) with
         {
-            Height = UIResponsive<UILayoutLength>.Create(UILayoutLength.Fill())
+            Height = UIResponsive<UILayoutLength>.Create(UILayoutLength.Fill()),
+            CloseOnBackdrop = false
         };
 }

@@ -66,9 +66,7 @@ internal abstract partial class ShellController : UIControllerBase
             ShowCards();
             OnCardsLoaded();
             await OnProfileLoadedAsync(_profile, runtimeActive: true, cancellationToken).ConfigureAwait(false);
-
-            if (_profile?.Connection is { Address: not null } connection)
-                Context.Runtime.Start(lifetime => DescribeModelAsync(connection, lifetime));
+            StartDescribeModelIfNeeded();
 
             return;
         }

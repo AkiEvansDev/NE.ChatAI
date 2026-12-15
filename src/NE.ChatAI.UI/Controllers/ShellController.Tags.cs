@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NE.ChatAI.Characters;
-using NE.ChatAI.Settings;
 using NE.ChatAI.Storage;
 
 namespace NE.ChatAI.Controllers;
@@ -22,6 +22,9 @@ internal sealed partial class TagRow : RecursiveObservable, IBindableItem, ICont
 
     [RecursiveMember]
     public partial UIThemeColor? Color { get; set; }
+
+    [RecursiveMember]
+    public partial string Count { get; set; } = "0";
 }
 
 /// <summary>Card tag selection and tag catalog dialog commands.</summary>
@@ -29,6 +32,8 @@ internal abstract partial class ShellController
 {
     public const string TagsDialogKey = "chatai-card-tags";
     public const string DeleteTagDialogKey = "chatai-card-tag-delete";
+    public const string TagsSearchId = "chatai-tags-search";
+    public const string TagsTableId = "chatai-tags-table";
 
     private string? _deletingTag;
 
@@ -42,9 +47,6 @@ internal abstract partial class ShellController
     public RecursiveCollection<TagRow> AllTags { get; } = [];
 
     [RecursiveMember]
-    public partial string NewTag { get; set; } = string.Empty;
-
-    [RecursiveMember]
     public partial UIPhrase? DeleteTagQuestion { get; set; }
 
     protected void PrepareNewProfileTags()
@@ -52,33 +54,20 @@ internal abstract partial class ShellController
         _editingCardScope = TagScope.Profile;
         _editingCardId = null;
         CardTags = [];
-        NewTag = string.Empty;
 
-        Dictionary<string, KnownTag> knownByName = [with(StringComparer.OrdinalIgnoreCase)];
-
-        foreach (TagStyle style in _characterTagStyles)
-            _ = knownByName.TryAdd(style.Name, new KnownTag(style.Name, style.Color));
-
-        foreach (StoredDocument<Character> stored in KnownCharacters)
-        {
-            foreach (var tag in stored.Document.Tags)
-                _ = knownByName.TryAdd(tag, new KnownTag(tag, null));
-        }
-
-        foreach (StoredDocument<CharacterProfile> stored in KnownProfiles)
-        {
-            foreach (var tag in stored.Document.Tags)
-                _ = knownByName.TryAdd(tag, new KnownTag(tag, null));
-        }
-
-        KnownTag[] known = [.. knownByName.Values.OrderBy(static tag => tag.Name, StringComparer.CurrentCultureIgnoreCase)];
+        IEnumerable<string> carried = KnownCharacters
+            .SelectMany(static stored => stored.Document.Tags.Distinct(StringComparer.OrdinalIgnoreCase))
+            .Concat(KnownProfiles.SelectMany(static stored => stored.Document.Tags.Distinct(StringComparer.OrdinalIgnoreCase)));
+        IReadOnlyList<KnownTag> known = TagCatalog.Compose(_characterTagStyles, carried);
         RefreshCardTagOptions(known, _characterTagColors);
         SyncAllTags(known, _characterTagColors);
     }
 
-    private async Task ShowTagsAsync(CancellationToken cancellationToken)
+    private Task ShowTagsAsync(CancellationToken cancellationToken)
+        => RefreshTagsAsync(cancellationToken);
+
+    private async Task RefreshTagsAsync(CancellationToken cancellationToken)
     {
-        NewTag = string.Empty;
         IReadOnlyList<KnownTag> known = await TagCatalog.ListAsync(Data, _editingCardScope, cancellationToken).ConfigureAwait(false);
         Dictionary<string, UIThemeColor> colors = TagBadges.ColorsOf(known);
 
@@ -134,19 +123,21 @@ internal abstract partial class ShellController
         for (var i = 0; i < known.Count; i++)
         {
             var name = known[i].Name;
+            var count = known[i].Count.ToString(CultureInfo.InvariantCulture);
             UIThemeColor? badgeColor = colors.TryGetValue(name, out UIThemeColor color) ? color : null;
 
             if (AllTags.TryGet(name, out TagRow? existing))
             {
                 existing.Name = name;
                 existing.Color = badgeColor;
+                existing.Count = count;
 
                 if (!string.Equals(AllTags[i].Id, name, StringComparison.Ordinal))
                     _ = AllTags.Move(name, i);
             }
             else
             {
-                AllTags.Insert(i, new TagRow { Id = name, Name = name, Color = badgeColor });
+                AllTags.Insert(i, new TagRow { Id = name, Name = name, Color = badgeColor, Count = count });
             }
         }
     }
@@ -156,61 +147,113 @@ internal abstract partial class ShellController
     {
         using IDisposable originScope = TrackWriteOrigin();
 
+        if (await WriteCardTagsAsync(cancellationToken).ConfigureAwait(false))
+            await RefreshTagsAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> WriteCardTagsAsync(CancellationToken cancellationToken)
+    {
         CardTags = [.. CardTags.Distinct(StringComparer.OrdinalIgnoreCase)];
 
         if (_editingCardId is not string cardId || !Slug.IsValidId(cardId))
-            return;
+            return false;
+
+        var panelVersionBefore = Data.PanelVersion;
 
         switch (_editingCardScope)
         {
             case TagScope.Persona:
                 if (await Data.Personas.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is Persona persona)
-                    await Data.Personas.WriteAsync(cardId, persona with { Tags = CardTags }, cancellationToken).ConfigureAwait(false);
+                {
+                    Persona updated = persona with { Tags = CardTags };
+                    await Data.Personas.WriteAsync(cardId, updated, cancellationToken).ConfigureAwait(false);
+                    PatchKnownPersona(cardId, updated, patchTags: true);
+                    AdvanceLoadedPanelVersion(panelVersionBefore);
+                    return true;
+                }
 
-                break;
+                return false;
 
             case TagScope.World:
                 if (await Data.Worlds.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is World world)
-                    await Data.Worlds.WriteAsync(cardId, world with { Tags = CardTags }, cancellationToken).ConfigureAwait(false);
+                {
+                    World updated = world with { Tags = CardTags };
+                    await Data.Worlds.WriteAsync(cardId, updated, cancellationToken).ConfigureAwait(false);
+                    PatchKnownWorld(cardId, updated, patchTags: true);
+                    AdvanceLoadedPanelVersion(panelVersionBefore);
+                    return true;
+                }
 
-                break;
+                return false;
 
             case TagScope.Profile:
                 if (await Data.Profiles.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is CharacterProfile profile)
-                    await Data.Profiles.WriteAsync(cardId, profile with { Tags = CardTags }, cancellationToken).ConfigureAwait(false);
+                {
+                    CharacterProfile updated = profile with { Tags = CardTags };
+                    await Data.Profiles.WriteAsync(cardId, updated, cancellationToken).ConfigureAwait(false);
+                    PatchKnownProfile(cardId, updated, patchTags: true);
+                    AdvanceLoadedPanelVersion(panelVersionBefore);
+                    return true;
+                }
 
-                break;
+                return false;
 
             case TagScope.Character:
             default:
                 if (await Data.Characters.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is Character character)
-                    await Data.Characters.WriteAsync(cardId, character with { Tags = CardTags }, cancellationToken).ConfigureAwait(false);
+                {
+                    Character updated = character with { Tags = CardTags };
+                    await Data.Characters.WriteAsync(cardId, updated, cancellationToken).ConfigureAwait(false);
+                    PatchKnownCharacter(cardId, updated, patchTags: true);
+                    AdvanceLoadedPanelVersion(panelVersionBefore);
+                    return true;
+                }
 
-                break;
+                return false;
         }
-
-        await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
     }
 
     [UICommand]
-    public async Task<UICommandResult> AddTagAsync(CancellationToken cancellationToken)
+    public async Task AddTagAsync(CancellationToken cancellationToken)
     {
         using IDisposable originScope = TrackWriteOrigin();
-        var name = NewTag.Trim();
-
-        if (name.Length == 0)
-            return UICommandResult.Ok();
+        IReadOnlyList<KnownTag> existing = await TagCatalog.ListAsync(Data, _editingCardScope, cancellationToken).ConfigureAwait(false);
+        var name = NextDefaultTagName(existing);
 
         if (!await TagCatalog.AddAsync(Data, _editingCardScope, name, cancellationToken).ConfigureAwait(false))
-            return Notify("chatai.tags.exists", UIColorStyle.Info);
+            return;
 
-        NewTag = string.Empty;
-        CardTags = [.. CardTags, name];
-        await SaveTagsAsync(cancellationToken).ConfigureAwait(false);
-        await ShowTagsAsync(cancellationToken).ConfigureAwait(false);
+        await RefreshTagsAsync(cancellationToken).ConfigureAwait(false);
         await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
+    }
 
-        return UICommandResult.Ok();
+    private static string NextDefaultTagName(IReadOnlyList<KnownTag> existing)
+    {
+        const string BaseName = "Tag";
+        HashSet<string> used = [with(StringComparer.OrdinalIgnoreCase), .. existing.Select(static tag => tag.Name)];
+
+        if (!used.Contains(BaseName))
+            return BaseName;
+
+        for (var index = 2; ; index++)
+        {
+            var candidate = $"{BaseName} {index.ToString(CultureInfo.InvariantCulture)}";
+
+            if (!used.Contains(candidate))
+                return candidate;
+        }
+    }
+
+    [UICommand]
+    public async Task MoveTagAsync(string tag, int index, CancellationToken cancellationToken)
+    {
+        using IDisposable originScope = TrackWriteOrigin();
+
+        if (!await TagCatalog.MoveAsync(Data, _editingCardScope, tag, index, cancellationToken).ConfigureAwait(false))
+            return;
+
+        await RefreshTagsAsync(cancellationToken).ConfigureAwait(false);
+        await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
     }
 
     [UICommand]

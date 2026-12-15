@@ -470,7 +470,7 @@ internal sealed partial class ChatController : ShellController
                 if (notifyMissing)
                 {
                     await Messages.LoadWindowAsync(new UIItemWindowRequest(UIItemAnchor.End, WindowSize), CancellationToken.None).ConfigureAwait(false);
-                    await LoadChatsPanelAsync(CancellationToken.None).ConfigureAwait(false);
+                    await ReloadChatsPanelAsync(CancellationToken.None).ConfigureAwait(false);
                     await Context.SendEffectsToAllAsync([new ReplaceAddressEffect(new Dictionary<string, object?>()), new ShowNotificationEffect("chatai.chats.chat-gone", UIColorStyle.Warning)], CancellationToken.None).ConfigureAwait(false);
                 }
 
@@ -531,7 +531,7 @@ internal sealed partial class ChatController : ShellController
                 return;
 
             if (needsChatReload)
-                await LoadChatsPanelAsync(token).ConfigureAwait(false);
+                await ReloadChatsPanelAsync(token).ConfigureAwait(false);
 
             await Messages.LoadWindowAsync(new UIItemWindowRequest(UIItemAnchor.End, WindowSize), token).ConfigureAwait(false);
 
@@ -574,7 +574,11 @@ internal sealed partial class ChatController : ShellController
     protected override async Task OnCardChangedAsync(CancellationToken cancellationToken)
     {
         await RefreshOpenChatPresentationAsync(cancellationToken).ConfigureAwait(false);
-        await ShowChatListsAsync(cancellationToken).ConfigureAwait(false);
+
+        if (_knownScenarios.Count == 0)
+            await ShowChatListsAsync(cancellationToken).ConfigureAwait(false);
+        else
+            await Context.Runtime.InvokeAsync(RefreshActorMenus, cancellationToken).ConfigureAwait(false);
     }
 
     protected override async Task OnExternalDataChangedAsync(DataChangeKind kind, CancellationToken cancellationToken)
@@ -630,16 +634,24 @@ internal sealed partial class ChatController : ShellController
 
             if (_chat is null)
             {
+                var hadActiveActors = OpenCharacterId is not null || ActivePersonaId is not null || ActiveWorldId is not null || ActiveProfileId is not null;
                 OpenCharacterId = null;
                 ActivePersonaId = null;
                 ActiveWorldId = null;
                 ActiveProfileId = null;
                 ActiveBlueprintId = null;
                 RefreshVisuals();
-                ShowCards();
+
+                if (hadActiveActors)
+                    ShowCards();
+
                 return;
             }
 
+            var previousOpenCharacterId = OpenCharacterId;
+            var previousActivePersonaId = ActivePersonaId;
+            var previousActiveWorldId = ActiveWorldId;
+            var previousActiveProfileId = ActiveProfileId;
             var chatChanged = false;
 
             if (!_generating && persisted is not null && OpenChatId == snapshotChatId && ReferenceEquals(_chat, snapshotChat))
@@ -668,7 +680,14 @@ internal sealed partial class ChatController : ShellController
             ActiveWorldId = ResolveActiveWorldId();
             RefreshProfileExtra();
             RefreshVisuals();
-            ShowCards();
+
+            if (!string.Equals(previousOpenCharacterId, OpenCharacterId, StringComparison.Ordinal)
+                || !string.Equals(previousActivePersonaId, ActivePersonaId, StringComparison.Ordinal)
+                || !string.Equals(previousActiveWorldId, ActiveWorldId, StringComparison.Ordinal)
+                || !string.Equals(previousActiveProfileId, ActiveProfileId, StringComparison.Ordinal))
+            {
+                ShowCards();
+            }
 
             if (chatChanged)
                 RefreshLoadedStatistics();
@@ -706,20 +725,9 @@ internal sealed partial class ChatController : ShellController
     }
 
     private string ExpandMessageNames(string text)
-    {
-        if (!text.Contains("{{", StringComparison.Ordinal))
-            return text;
-
-        Dictionary<string, string> macros = [with(StringComparer.OrdinalIgnoreCase)];
-
-        foreach (KeyValuePair<string, string> pair in _blueprintMacros)
-            macros[pair.Key] = pair.Value;
-
-        macros["char"] = CharacterName;
-        macros["user"] = UserName;
-
-        return Macros.Render(text, macros);
-    }
+        => text.Contains("{{", StringComparison.Ordinal)
+            ? Macros.Render(text, Macros.BuildNames(CharacterName, UserName, _blueprintMacros))
+            : text;
 
     private string AuthorOf(MessageRole role)
         => role switch
@@ -733,12 +741,12 @@ internal sealed partial class ChatController : ShellController
         => role switch
         {
             MessageRole.Character => ActiveCharacterAvatar(),
-            MessageRole.User => Pictures.PersonaAvatarOf(_personaId),
+            MessageRole.User => Pictures.PersonaThumbnailOf(_personaId),
             _ => null
         };
 
     private string? ActiveCharacterAvatar()
-        => Pictures.ProfileAvatarOf(_profileId) ?? Pictures.CharacterAvatarOf(_chat?.Character);
+        => Pictures.ProfileThumbnailOf(_profileId) ?? Pictures.CharacterThumbnailOf(_chat?.Character);
 
     private string? ResolveActiveWorldId()
     {
