@@ -37,7 +37,7 @@ internal static class ProfileView
         );
 
     public static UIDialog CreateStartDialog()
-        => UIDialogs.Fill(
+        => CardEditor.CreateDialog(
             ShellController.BlueprintStartDialogKey,
             "chatai.profile.new-name",
             CardEditor.DialogShell(
@@ -68,31 +68,23 @@ internal static class ProfileView
                     CreateFieldsList(static x => x.StartProfileFields).BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility)
                 ),
                 UILayout.Ends(
-                    UIButtons.Toolbar(
-                            UIButtons.Ghost("chatai.profile.randomize", AppIcons.Outline(AppIcons.Randomize))
-                                .OnClick(nameof(ShellController.RandomizeProfileFormAsync)),
-                            CreatePreviewButton()
-                        )
+                    CreatePreviewButton()
                         .SetHorizontalAlignment(UIAlignment.Start)
                         .BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility),
                     UIButtons.Primary("chatai.card.create")
                         .OnClickShowingLoading(nameof(ShellController.ConfirmBlueprintStartAsync))
                 )
             ),
-            width: UIColumnWidth.Wide,
+            besideTitle: UIButtons.Ghost("chatai.profile.randomize", AppIcons.Outline(AppIcons.Randomize))
+                .SetSize(UISize.Small)
+                .SetVerticalAlignment(UIAlignment.Center)
+                .BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility)
+                .OnClick(nameof(ShellController.RandomizeProfileFormAsync)),
             trailing:
             [
-                UIText.Caption()
-                    .Muted()
-                    .SetTitleWrap(false)
-                    .SetVerticalAlignment(UIAlignment.Center)
-                    .SetMargin(UIThickness.All(0, 0, 4, 0))
-                    .BindTitle<ShellController>(static x => x.StartTokens)
+                CardEditor.TokensCaption(static x => x.StartTokens)
             ]
-        ) with
-        {
-            CloseOnBackdrop = false
-        };
+        );
 
     public static UIDialog CreatePreviewDialog()
     {

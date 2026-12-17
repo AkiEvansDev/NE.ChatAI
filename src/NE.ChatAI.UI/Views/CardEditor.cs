@@ -185,35 +185,16 @@ internal static class CardEditor
             CloseOnBackdrop = false
         };
 
-    public static UIDialog CreateDialog(string key, string title, ContainerComponent body, IVisualComponent besideTitle)
-        => UIDialogs.Fill(key, title, new ContainerComponent(), width: UIColumnWidth.Wide) with
+    public static UIDialog CreateDialog(string key, string title, IVisualComponent body, IVisualComponent besideTitle, IVisualComponent[]? trailing = null)
+        => UIDialogs.Fill(
+            key,
+            UIDialogs.Heading(key, title, besideTitle),
+            body,
+            width: UIColumnWidth.Wide,
+            trailing: trailing ?? CreateTrailing()
+        ) with
         {
-            CloseOnBackdrop = false,
-            Content = new ContainerComponent()
-                .SetWidth(UIResponsive<UILayoutLength>.Create(UILayoutLength.Fill(), xl: UILayoutLength.Absolute(1080)))
-                .SetHeight(UILayoutLength.Fill())
-                .SetRow(1, UIGridUnit.Auto())
-                .AddRow(UIGridUnit.Star())
-                .AddChild(UILayout.Ends(
-                        UILayout.Row(16,
-                                new TextComponent(UIDialogs.TitleId(key))
-                                    .SetTitle(title)
-                                    .AsTitle()
-                                    .SetVerticalAlignment(UIAlignment.Center),
-                                besideTitle
-                            )
-                            .SetWrap(false),
-                        [
-                            .. CreateTrailing(),
-                            UIIconButtons.Close()
-                                .SetSize(UISize.Small)
-                                .InteractOn(EventNames.Click, new CloseDialogEffect(key) { RaisesClose = true })
-                        ]
-                    )
-                    .SetMargin(UIThickness.All(0, 0, 0, 12))
-                    .SetPlacement(1, 1, 24, 1)
-                )
-                .AddChild(body.SetPlacement(1, 2, 24, 1))
+            CloseOnBackdrop = false
         };
 
     private static IVisualComponent[] CreateTrailing()
@@ -228,7 +209,7 @@ internal static class CardEditor
                 .OnClick(nameof(ShellController.AskDeleteEditingCard))
         ];
 
-    private static TextComponent TokensCaption(Expression<Func<ShellController, object?>> tokens)
+    public static TextComponent TokensCaption(Expression<Func<ShellController, object?>> tokens)
         => UIText.Caption()
             .Muted()
             .SetTitleWrap(false)
