@@ -118,7 +118,6 @@ internal static class ChatStatisticsDialogs
             .AddSeries<TurnChartItem>(PromptBlocks.Story, ChatController.BlockPhraseKey(PromptBlocks.Story), static x => x.Story)
             .AddSeries<TurnChartItem>(PromptBlocks.AuthorsNote, ChatController.BlockPhraseKey(PromptBlocks.AuthorsNote), static x => x.AuthorsNote)
             .AddSeries<TurnChartItem>(PromptBlocks.History, ChatController.BlockPhraseKey(PromptBlocks.History), static x => x.History)
-            .AddSeries<TurnChartItem>(PromptBlocks.PostHistory, ChatController.BlockPhraseKey(PromptBlocks.PostHistory), static x => x.PostHistory)
             .AddSeries<TurnChartItem>(PromptBlocks.Instruction, ChatController.BlockPhraseKey(PromptBlocks.Instruction), static x => x.Instruction)
             .AddSeries<TurnChartItem>(PromptBlocks.Impersonate, ChatController.BlockPhraseKey(PromptBlocks.Impersonate), static x => x.Impersonate)
             .AddSeries<TurnChartItem>(PromptBlocks.Opening, ChatController.BlockPhraseKey(PromptBlocks.Opening), static x => x.Opening)

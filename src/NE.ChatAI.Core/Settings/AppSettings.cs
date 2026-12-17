@@ -1,5 +1,7 @@
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
+using NE.ChatAI.Characters;
 using NE.ChatAI.Prompts;
 using NE.ChatAI.Storage;
 
@@ -40,17 +42,43 @@ public sealed record AppSettings : Document
     /// <summary>The PIN's hash when one is set; none, and every browser on the network gets in.</summary>
     public string? PinHash { get; init; }
 
-    /// <summary>The tags a character or profile is given, each with the colour its badge is drawn in.</summary>
+    /// <summary>The tags shared across characters, personas, worlds and profiles, each with the colour its badge is drawn in.</summary>
     public IReadOnlyList<TagStyle> Tags { get; init; } = [];
 
-    /// <summary>The tags a persona is given, each with the colour its badge is drawn in.</summary>
-    public IReadOnlyList<TagStyle> PersonaTags { get; init; } = [];
+    /// <summary>Legacy per-persona tag styles merged into <see cref="Tags"/> on load.</summary>
+    [JsonPropertyName("personaTags")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TagStyle>? LegacyPersonaTags { get; init; }
 
-    /// <summary>The tags a world is given, each with the colour its badge is drawn in.</summary>
-    public IReadOnlyList<TagStyle> WorldTags { get; init; } = [];
+    /// <summary>Legacy per-world tag styles merged into <see cref="Tags"/> on load.</summary>
+    [JsonPropertyName("worldTags")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TagStyle>? LegacyWorldTags { get; init; }
 
     /// <summary>Alias tags assigned to global gallery images (<c>imageId -&gt; tag</c>).</summary>
     public IReadOnlyDictionary<string, string> ImageTags { get; init; } = FrozenDictionary<string, string>.Empty;
+
+    /// <summary>Returns settings with any legacy per-scope tag lists merged into <see cref="Tags"/> and cleared.</summary>
+    public AppSettings NormalizeTags()
+    {
+        if (LegacyPersonaTags is null && LegacyWorldTags is null)
+            return this;
+
+        IReadOnlyList<TagStyle> merged = Tags;
+
+        if (LegacyPersonaTags is { Count: > 0 })
+            merged = TagCatalog.MergeStyles(merged, LegacyPersonaTags);
+
+        if (LegacyWorldTags is { Count: > 0 })
+            merged = TagCatalog.MergeStyles(merged, LegacyWorldTags);
+
+        return this with
+        {
+            Tags = merged,
+            LegacyPersonaTags = null,
+            LegacyWorldTags = null
+        };
+    }
 }
 
 /// <summary>A tag and its colour, written as the UI writes a colour; none, and the badge takes the theme's quiet one.</summary>

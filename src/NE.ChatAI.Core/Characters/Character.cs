@@ -5,6 +5,15 @@ using NE.ChatAI.Storage;
 
 namespace NE.ChatAI.Characters;
 
+/// <summary>Which kind of card is being opened, edited or deleted.</summary>
+public enum CardKind
+{
+    Character,
+    Persona,
+    World,
+    Profile
+}
+
 /// <summary>What a character, a persona and a world share: a name, tags, the card's words, an author's note and the world it is played in.</summary>
 public abstract record Card : NamedDocument
 {
@@ -23,7 +32,7 @@ public abstract record Card : NamedDocument
     public string? World { get; init; }
 }
 
-/// <summary>A character the model plays: a card, its first messages, examples and instructions of its own.</summary>
+/// <summary>A character the model plays: a card, its first messages and example dialogue.</summary>
 public sealed record Character : Card
 {
     public string Personality { get; init; } = string.Empty;
@@ -41,10 +50,6 @@ public sealed record Character : Card
     /// <summary>The message a new chat opens with; more than one, and the reader swipes between them.</summary>
     [JsonPropertyOrder(1)]
     public IReadOnlyList<string> FirstMessages { get; init; } = [];
-
-    /// <summary>Instructions put after the history, just before the reply.</summary>
-    [JsonPropertyOrder(1)]
-    public string? PostHistoryInstructions { get; init; }
 
     /// <summary>Alias tags assigned to the character's gallery images (<c>imageId -&gt; tag</c>).</summary>
     [JsonPropertyOrder(1)]

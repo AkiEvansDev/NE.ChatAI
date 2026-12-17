@@ -102,6 +102,7 @@ internal sealed partial class ProfileFieldItem : RecursiveObservable, IBindableI
 internal abstract partial class ShellController
 {
     public const string BlueprintStartDialogKey = "chatai-blueprint-start";
+    public const string ProfilePreviewDialogKey = "chatai-profile-preview";
     public const string OptionalNoneOption = "__none__";
 
     private enum ProfileFormMode
@@ -112,6 +113,7 @@ internal abstract partial class ShellController
 
     private ProfileFormMode _profileFormMode;
     private string? _activeProfileBlueprintId;
+    private string _compiledProfileSheet = string.Empty;
     private Dictionary<string, BlueprintSelection> _profileSelections = [with(StringComparer.OrdinalIgnoreCase)];
     private (byte[] Content, string? ContentType)? _startAvatarData;
 
@@ -314,9 +316,44 @@ internal abstract partial class ShellController
                 _ = fields.Move(rowId, i);
         }
 
-        ProfilePreview = compiled.Text;
-        var estimated = ApproximateTokenCounter.Estimate(compiled.Text);
+        _compiledProfileSheet = compiled.Text;
+        Blueprint? effectiveBlueprint = bpId is not null || blueprint.IsConfigured ? blueprint : null;
+        CharacterProfile previewProfile = new()
+        {
+            Name = currentName,
+            Blueprint = bpId,
+            Description = compiled.Text,
+            Values = _profileSelections
+        };
+        ResolvedChatBlueprint resolved = BlueprintEngine.ResolveProfile(effectiveBlueprint, previewProfile, profileId: null, AppName, bpId);
+        var rawSheet = resolved.Macros.TryGetValue(BlueprintEngine.BlueprintMacro, out var sheet) ? sheet : compiled.Text;
+        var rawExamples = resolved.Character?.ExampleMessages?.Trim('\r', '\n') ?? string.Empty;
+        ProfilePreview = Macros.RenderText(CombineProfilePreview(rawSheet, rawExamples), resolved.CharacterName, ResolveProfileFormUserName(), resolved.Macros);
+        var estimated = ApproximateTokenCounter.Estimate(ProfilePreview);
         StartTokens = UIPhrase.Of("chatai.card.tokens", ("tokens", estimated));
+    }
+
+    private static string CombineProfilePreview(string sheet, string examples)
+    {
+        if (sheet.Length == 0)
+            return examples;
+
+        if (examples.Length == 0)
+            return sheet;
+
+        return examples.StartsWith("## ", StringComparison.Ordinal)
+            ? $"{sheet}\n\n{examples}"
+            : $"{sheet}\n\n## Examples\n\n{examples}";
+    }
+
+    private string ResolveProfileFormUserName()
+    {
+        var selectedPersonaId = _profileFormMode == ProfileFormMode.CreateProfile ? StartPersonaId : CardPersonaId;
+        var primaryPersonaId = selectedPersonaId != InheritedPersona && !string.IsNullOrWhiteSpace(selectedPersonaId)
+            ? selectedPersonaId
+            : null;
+
+        return ResolvePersonaUserName(primaryPersonaId);
     }
 
     private static bool HasRandomNames(Blueprint blueprint)
@@ -332,7 +369,7 @@ internal abstract partial class ShellController
 
         foreach (KeyValuePair<string, BlueprintSelection> pair in _profileSelections)
         {
-            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+            if (BlueprintEngine.KeysMatch(pair.Key, key))
                 return pair.Value;
         }
 
@@ -378,7 +415,8 @@ internal abstract partial class ShellController
         if (category.Kind == BlueprintCategoryKind.Variant)
         {
             var chosenId = selection?.Value ?? string.Empty;
-            BlueprintOption? matched = activeOptions.FirstOrDefault(opt => string.Equals(opt.Id, chosenId, StringComparison.OrdinalIgnoreCase));
+            BlueprintOption? matched = activeOptions.FirstOrDefault(opt => string.Equals(opt.Id, chosenId, StringComparison.OrdinalIgnoreCase))
+                ?? activeOptions.FirstOrDefault(opt => BlueprintEngine.OptionIdsMatch(opt.Id, chosenId));
 
             if (matched is null && category.Required && activeOptions.Count > 0)
                 matched = activeOptions[0];
@@ -394,7 +432,7 @@ internal abstract partial class ShellController
             string[] filtered =
             [
                 .. activeOptions
-                    .Where(opt => selectedList.Any(sel => string.Equals(sel, opt.Id, StringComparison.OrdinalIgnoreCase)))
+                    .Where(opt => selectedList.Any(sel => BlueprintEngine.OptionIdsMatch(sel, opt.Id)))
                     .Select(static opt => opt.Id)
             ];
             row.SelectedOptions = filtered;
@@ -497,7 +535,7 @@ internal abstract partial class ShellController
 
         foreach (KeyValuePair<string, string> pair in selection.Inputs)
         {
-            if (string.Equals(pair.Key, optionId, StringComparison.OrdinalIgnoreCase))
+            if (BlueprintEngine.OptionIdsMatch(pair.Key, optionId))
                 return pair.Value;
         }
 

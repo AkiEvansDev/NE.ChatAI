@@ -616,7 +616,6 @@ internal static class SettingsEditors
                     .SetTitle("chatai.import.files")
                     .SetAccept(".zip,.json,.png,application/zip,application/json,image/png")
                     .SetMultiple(true)
-                    .SetMaxFileSize(SettingsController.MaxImportBytes)
                     .BindSelectionId<SettingsController>(static x => x.ImportSelectionId)
                     .OnChange(nameof(SettingsController.ImportAsync))
                     .ShowLoadingDuring(EventNames.Change),

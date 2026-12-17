@@ -11,6 +11,16 @@ public static class Macros
     private const string Close = "}}";
     private const string TrimMarker = "\u0001trim\u0001";
 
+    /// <summary>Expands macros in <paramref name="text"/> against <c>char</c>, <c>user</c>, and optional <paramref name="extraMacros"/>.</summary>
+    public static string RenderText(string text, string? characterName, string? userName, IReadOnlyDictionary<string, string>? extraMacros = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        return text.Contains(Open, StringComparison.Ordinal)
+            ? Render(text, BuildNames(characterName, userName, extraMacros))
+            : text;
+    }
+
     /// <summary>Builds a case-insensitive macro table with <c>char</c>, <c>user</c>, and <paramref name="extraMacros"/>, expanding nested <c>{{char}}</c>/<c>{{user}}</c> references inside extra macro values.</summary>
     public static Dictionary<string, string> BuildNames(string? characterName, string? userName, IReadOnlyDictionary<string, string>? extraMacros = null)
     {

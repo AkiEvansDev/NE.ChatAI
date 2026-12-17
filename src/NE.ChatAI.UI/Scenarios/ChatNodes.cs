@@ -938,7 +938,6 @@ internal sealed class CollectorNode : IGraphNode
             ? null
             : Character.Character with
             {
-                PostHistoryInstructions = null,
                 AuthorsNote = null,
                 ExampleMessages = string.Empty
             };

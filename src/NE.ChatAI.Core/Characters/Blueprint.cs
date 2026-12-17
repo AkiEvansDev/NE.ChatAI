@@ -97,11 +97,18 @@ public sealed record BlueprintOption
         if (parts.TryGetValue(key, out var direct))
             return direct;
 
+        var trimmed = key.Trim();
+
         foreach (KeyValuePair<string, string> pair in parts)
         {
-            if (string.Equals(pair.Key, key.Trim(), StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(pair.Key, trimmed, StringComparison.OrdinalIgnoreCase))
                 return pair.Value;
         }
+
+        var normalized = BlueprintEngine.NormalizeKey(trimmed);
+
+        if (normalized.Length > 0 && parts.TryGetValue(normalized, out var normalizedDirect))
+            return normalizedDirect;
 
         return null;
     }
@@ -238,11 +245,6 @@ public sealed record Blueprint : NamedDocument
     [JsonPropertyOrder(1)]
     public IReadOnlyList<string> FirstMessages { get; init; } = [];
 
-    /// <summary>Instructions put after the history, just before the reply.</summary>
-    [JsonPropertyOrder(1)]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? PostHistoryInstructions { get; init; }
-
     /// <summary>Alias tags assigned to the blueprint's gallery images (<c>imageId -&gt; tag</c>).</summary>
     [JsonPropertyOrder(1)]
     public IReadOnlyDictionary<string, string> ImageTags { get; init; } = FrozenDictionary<string, string>.Empty;
@@ -282,7 +284,6 @@ public sealed record Blueprint : NamedDocument
             AuthorsNote = AuthorsNote,
             ExampleMessages = ExampleMessages,
             FirstMessages = FirstMessages,
-            PostHistoryInstructions = PostHistoryInstructions,
             ImageTags = ImageTags
         };
 }

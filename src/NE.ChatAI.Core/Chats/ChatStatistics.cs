@@ -114,7 +114,6 @@ public static class ChatStatistics
         PromptBlocks.Story,
         PromptBlocks.AuthorsNote,
         PromptBlocks.History,
-        PromptBlocks.PostHistory,
         PromptBlocks.Instruction,
         PromptBlocks.Impersonate,
         PromptBlocks.Opening

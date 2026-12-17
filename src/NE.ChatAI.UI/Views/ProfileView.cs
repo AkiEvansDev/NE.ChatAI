@@ -10,7 +10,7 @@ internal static class ProfileView
 
     public static UIDialog CreateDialog()
         => CardEditor.CreateDialog(ShellController.ProfileDialogKey, "chatai.profile.title",
-            CardEditor.Scroll(
+            CardEditor.DialogShell(
                 UILayout.Stack(12,
                     CardEditor.CreateHead(),
                     new SelectComponent()
@@ -26,9 +26,13 @@ internal static class ProfileView
                     UIText.Note("chatai.profile.editor.hint")
                         .BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility),
                     CreateUnconfiguredBanner(),
-                    CreateFieldsList(static x => x.CardProfileFields).BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility),
-                    CreatePreviewFold().BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility)
-                )
+                    CreateFieldsList(static x => x.CardProfileFields).BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility)
+                ),
+                UILayout.Ends(
+                        CreatePreviewButton()
+                            .SetHorizontalAlignment(UIAlignment.Start)
+                    )
+                    .BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility)
             )
         );
 
@@ -49,7 +53,8 @@ internal static class ProfileView
                         UIForm.Field(new SelectComponent()
                                 .SetTitle("chatai.persona.title")
                                 .BindOptions<ShellController>(static x => x.StartPersonaOptions)
-                                .BindValue<ShellController>(static x => x.StartPersonaId),
+                                .BindValue<ShellController>(static x => x.StartPersonaId)
+                                .OnChange(nameof(ShellController.UpdateProfileFieldAsync)),
                             "chatai.character.persona.hint"
                         ),
                         UIForm.Field(new SelectComponent()
@@ -60,13 +65,15 @@ internal static class ProfileView
                         )
                     ),
                     CreateUnconfiguredBanner(),
-                    CreateFieldsList(static x => x.StartProfileFields).BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility),
-                    CreatePreviewFold().BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility)
+                    CreateFieldsList(static x => x.StartProfileFields).BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility)
                 ),
                 UILayout.Ends(
-                    UIButtons.Ghost("chatai.profile.randomize", AppIcons.Outline(AppIcons.Randomize))
+                    UIButtons.Toolbar(
+                            UIButtons.Ghost("chatai.profile.randomize", AppIcons.Outline(AppIcons.Randomize))
+                                .OnClick(nameof(ShellController.RandomizeProfileFormAsync)),
+                            CreatePreviewButton()
+                        )
                         .SetHorizontalAlignment(UIAlignment.Start)
-                        .OnClick(nameof(ShellController.RandomizeProfileFormAsync))
                         .BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility),
                     UIButtons.Primary("chatai.card.create")
                         .OnClickShowingLoading(nameof(ShellController.ConfirmBlueprintStartAsync))
@@ -86,6 +93,34 @@ internal static class ProfileView
         {
             CloseOnBackdrop = false
         };
+
+    public static UIDialog CreatePreviewDialog()
+    {
+        CodeInputComponent code = SettingsEditors.StyleMacroCode(new CodeInputComponent())
+            .SetAppearance(UIInputAppearance.Ghost)
+            .SetWrapLines(true)
+            .SetStatusBar(false)
+            .SetLineNumbers(true)
+            .SetShowSearchButton()
+            .SetCompletions(false)
+            .SetIsReadOnly(true)
+            .SetHeight(UILayoutLength.Fill())
+            .SetVerticalAlignment(UIAlignment.Stretch)
+            .BindValue<ShellController>(static x => x.ProfilePreview);
+
+        return UIDialogs.Fill(
+            ShellController.ProfilePreviewDialogKey,
+            "chatai.profile.preview",
+            code,
+            width: UIColumnWidth.Wide,
+            trailing:
+            [
+                UIIconButtons.Copy()
+                    .SetSize(UISize.Small)
+                    .InteractOn(EventNames.Click, CopyToClipboardEffect.ValueOf(code))
+            ]
+        );
+    }
 
     private static ContainerComponent CreateStartHead()
         => new ContainerComponent()
@@ -261,10 +296,7 @@ internal static class ProfileView
             .SetPlacement(1, 1, 24, 1)
             .BindPlacement<ProfileFieldItem>(static x => x.Placement, UIBindingScope.Relative);
 
-    private static ExpanderComponent CreatePreviewFold()
-        => UIPage.Fold("chatai.profile.preview", false,
-            SettingsEditors.MacroInput("chatai.profile.preview", 10, expandable: true)
-                .SetIsReadOnly(true)
-                .BindValue<ShellController>(static x => x.ProfilePreview)
-        );
+    private static ButtonComponent CreatePreviewButton()
+        => UIButtons.Ghost("chatai.profile.preview", AppIcons.Outline(AppIcons.Prompt))
+            .InteractOn(EventNames.Click, new OpenDialogEffect(ShellController.ProfilePreviewDialogKey));
 }

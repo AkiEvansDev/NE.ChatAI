@@ -159,7 +159,15 @@ internal sealed class ChatAIStartup : UIStartupBase
             .ConfigureLightPalette(static palette => palette with { Series = SeriesOf(palette, firstTint: 0, secondTint: 2, thirdTint: 4) })
         );
 
-        _ = application.ConfigureFiles(static files => files.MaxFileSize = SettingsController.MaxImportBytes);
+        // Single-user app: lift framework transfer limits so image-heavy archive imports and exports are unbounded.
+        _ = application.ConfigureFiles(static files =>
+        {
+            files.MaxFileSize = long.MaxValue;
+            files.MaxUploadBytesPerSession = long.MaxValue;
+            files.MaxUploadBytesTotal = null;
+            files.MaxDownloadBytesPerSession = long.MaxValue;
+            files.MaxDownloadBytesTotal = null;
+        });
         _ = application.AddCommandFilter(new DataOriginCommandFilter());
 
         // Kept inside the data folder so launcher updates that replace app/ preserve past logs.

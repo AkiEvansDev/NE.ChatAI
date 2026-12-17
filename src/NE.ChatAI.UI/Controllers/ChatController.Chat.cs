@@ -275,7 +275,7 @@ internal sealed partial class ChatController
         if (busy)
             return Notify("chatai.chat.busy", UIColorStyle.Info);
 
-        return liveProfileId is not null && await OpenCardEditorAsync(TagScope.Profile, liveProfileId, cancellationToken).ConfigureAwait(false) is string dialogKey
+        return liveProfileId is not null && await OpenCardEditorAsync(CardKind.Profile, liveProfileId, cancellationToken).ConfigureAwait(false) is string dialogKey
             ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
             : UICommandResult.Ok();
     }
@@ -307,7 +307,7 @@ internal sealed partial class ChatController
             if (chatId is not null && _chat.Messages.Count > 0)
             {
                 ChatMessage last = _chat.Messages[^1];
-                ShowLastWords(chatId, last.Current.Text, lastIsGreeting: last.Greeting);
+                ShowLastWords(chatId, last.Current.Text, lastIsGreeting: last.Greeting, personaId: personaId);
             }
         }, cancellationToken).ConfigureAwait(false);
 

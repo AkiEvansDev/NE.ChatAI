@@ -79,7 +79,6 @@ public static class PromptBlocks
 
     public const string AuthorsNote = "authorsNote";
     public const string History = "history";
-    public const string PostHistory = "postHistory";
     public const string Instruction = "instruction";
     public const string Impersonate = "impersonate";
 
@@ -136,7 +135,6 @@ public static class PromptBuilder
 
         var historyLore = LoreText(spec, LorePosition.InHistory, names);
         var notes = Notes(spec, names);
-        var postText = spec.Character?.PostHistoryInstructions is { Length: > 0 } instructions ? Macros.Render(instructions, names).TrimEnd('\r', '\n') : string.Empty;
         PromptTurn? instruction = spec.Instruction is { Text.Length: > 0 } rawInstruction ? rawInstruction with { Text = Macros.Render(rawInstruction.Text, names).TrimEnd('\r', '\n') } : null;
         ModelFormat? effectiveFormat = format is not null && spec.Prompt.IncludeNames && format.NamesBehavior != NamesBehavior.Always
             ? format with { NamesBehavior = NamesBehavior.Always }
@@ -150,7 +148,6 @@ public static class PromptBuilder
         var topTurn = system.Length == 0 ? string.Empty : effectiveFormat is null ? system : effectiveFormat.Turn(PromptRole.System, system);
         var loreTurn = historyLore.Length == 0 ? string.Empty : effectiveFormat is null ? historyLore : effectiveFormat.Turn(PromptRole.System, historyLore);
         var noteTurn = notes.Length == 0 ? string.Empty : effectiveFormat is null ? notes : effectiveFormat.Turn(spec.NotePlacement.Role, notes);
-        var postTurn = postText.Length == 0 ? string.Empty : effectiveFormat is null ? postText : effectiveFormat.Turn(PromptRole.System, postText);
         var instructionTurn = formattedInstruction is null ? string.Empty : effectiveFormat is null ? formattedInstruction.Text : effectiveFormat.Turn(formattedInstruction.Role, formattedInstruction.Text);
 
         var continuationTurn = spec.Continuation is { Length: > 0 } continuationWords
@@ -165,7 +162,6 @@ public static class PromptBuilder
         var topTokens = await counter.CountAsync(topTurn, cancellationToken).ConfigureAwait(false);
         var loreTokens = await counter.CountAsync(loreTurn, cancellationToken).ConfigureAwait(false);
         var noteTokens = await counter.CountAsync(noteTurn, cancellationToken).ConfigureAwait(false);
-        var postTokens = await counter.CountAsync(postTurn, cancellationToken).ConfigureAwait(false);
         var instructionTokens = await counter.CountAsync(instructionTurn, cancellationToken).ConfigureAwait(false);
         var openingTokens = await counter.CountAsync(opening, cancellationToken).ConfigureAwait(false);
         var bareOpeningTokens = effectiveFormat is null ? 0 : spec.Continuation is null ? openingTokens : await counter.CountAsync(bareOpening, cancellationToken).ConfigureAwait(false);
@@ -175,12 +171,12 @@ public static class PromptBuilder
 
         var clampedPercent = Math.Clamp(trimPercent, 10, 100);
         var promptCeiling = Math.Min(contextLength - replyLength, (int)((long)contextLength * clampedPercent / 100));
-        var room = promptCeiling - topTokens - loreTokens - noteTokens - postTokens - instructionTokens - openingTokens;
+        var room = promptCeiling - topTokens - loreTokens - noteTokens - instructionTokens - openingTokens;
         (List<KeptMessage> kept, var historyTokens) = await SelectHistoryAsync(spec, effectiveFormat, includeNames, characterName, userName, names, room, Math.Clamp(trimBatch, 1, 256), counter, cancellationToken).ConfigureAwait(false);
 
         var noteAt = NoteInsertionIndex(kept.Count, spec.NotePlacement.Depth);
-        IReadOnlyList<PromptTurn> turns = AssembleTurns(top, kept, historyLore, notes, spec.NotePlacement.Role, noteAt, postText, formattedInstruction, continuationTurn, spec.ReplyRole, replySpeaker);
-        var text = effectiveFormat is null ? string.Empty : AssembleText(effectiveFormat, isolate, topTurn, kept, historyLore, notes, spec.NotePlacement.Role, noteAt, postText, formattedInstruction, opening);
+        IReadOnlyList<PromptTurn> turns = AssembleTurns(top, kept, historyLore, notes, spec.NotePlacement.Role, noteAt, formattedInstruction, continuationTurn, spec.ReplyRole, replySpeaker);
+        var text = effectiveFormat is null ? string.Empty : AssembleText(effectiveFormat, isolate, topTurn, kept, historyLore, notes, spec.NotePlacement.Role, noteAt, formattedInstruction, opening);
 
         await CountContributionsAsync(blocks, contributions, counter, cancellationToken).ConfigureAwait(false);
 
@@ -188,7 +184,6 @@ public static class PromptBuilder
         Add(blocks, PromptBlocks.Lore, loreTokens);
         Add(blocks, PromptBlocks.AuthorsNote, noteTokens);
         Add(blocks, PromptBlocks.History, historyTokens + continuationTokens);
-        Add(blocks, PromptBlocks.PostHistory, postTokens);
 
         if (formattedInstruction is not null)
             Add(blocks, formattedInstruction.Block, instructionTokens);
@@ -196,7 +191,7 @@ public static class PromptBuilder
         Add(blocks, PromptBlocks.Opening, openingMarkerTokens);
 
         var total = format is null
-            ? topTokens + historyTokens + loreTokens + noteTokens + postTokens + instructionTokens + openingTokens
+            ? topTokens + historyTokens + loreTokens + noteTokens + instructionTokens + openingTokens
             : await counter.CountAsync(text, cancellationToken).ConfigureAwait(false);
 
         return new BuiltPrompt(text, turns, blocks, total, kept.Count, spec.History.Count - kept.Count, counter.Kind);
@@ -472,7 +467,7 @@ public static class PromptBuilder
     private static int NoteInsertionIndex(int messageCount, int depth)
         => Math.Clamp(messageCount - Math.Max(0, depth), 0, messageCount);
 
-    private static List<PromptTurn> AssembleTurns(string top, List<KeptMessage> kept, string historyLore, string notes, PromptRole noteRole, int noteAt, string postText, PromptTurn? instruction, string? continuation, PromptRole replyRole, string replySpeaker)
+    private static List<PromptTurn> AssembleTurns(string top, List<KeptMessage> kept, string historyLore, string notes, PromptRole noteRole, int noteAt, PromptTurn? instruction, string? continuation, PromptRole replyRole, string replySpeaker)
     {
         List<PromptTurn> turns = [];
 
@@ -497,9 +492,6 @@ public static class PromptBuilder
             }
         }
 
-        if (postText.Length > 0)
-            turns.Add(new PromptTurn(PromptRole.System, PromptBlocks.PostHistory, postText));
-
         if (instruction is not null)
             turns.Add(instruction);
 
@@ -509,7 +501,7 @@ public static class PromptBuilder
         return turns;
     }
 
-    private static string AssembleText(ModelFormat format, bool isolateFirstTurn, string topTurn, List<KeptMessage> kept, string historyLore, string notes, PromptRole noteRole, int noteAt, string postText, PromptTurn? instruction, string opening)
+    private static string AssembleText(ModelFormat format, bool isolateFirstTurn, string topTurn, List<KeptMessage> kept, string historyLore, string notes, PromptRole noteRole, int noteAt, PromptTurn? instruction, string opening)
     {
         StringBuilder prompt = new(topTurn);
         var needIsolation = isolateFirstTurn && topTurn.Length == 0;
@@ -532,8 +524,6 @@ public static class PromptBuilder
                 firstOfModel &= message.Role != PromptRole.Model;
             }
         }
-
-        AppendOptionalTurn(prompt, format, PromptRole.System, postText, ref needIsolation);
 
         if (instruction is not null)
             AppendOptionalTurn(prompt, format, instruction.Role, instruction.Text, ref needIsolation);

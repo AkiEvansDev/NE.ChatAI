@@ -203,7 +203,7 @@ internal abstract partial class ShellController : UIControllerBase
 
         UIUploadSelection selection = await Context.Uploads.GetSelectionAsync(Context.Handle, selectionId, cancellationToken).ConfigureAwait(false);
 
-        if (selection.Files.Length == 0)
+        if (selection.Files.Length == 0 || selection.Files[0].Size is <= 0 or > Views.PictureFields.MaxBackgroundBytes)
             return null;
 
         UIUploadedFile file = await Context.Uploads.OpenAsync(Context.Handle, selection.Files[0].FileId, cancellationToken: cancellationToken).ConfigureAwait(false);

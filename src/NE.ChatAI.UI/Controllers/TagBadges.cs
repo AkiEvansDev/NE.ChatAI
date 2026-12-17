@@ -23,16 +23,11 @@ internal sealed partial class TagBadge : RecursiveObservable, IBindableItem, ICo
 /// <summary>Maps persisted tag styles into <see cref="UIThemeColor"/> values and syncs badge collections in place.</summary>
 internal static class TagBadges
 {
-    public static Dictionary<string, UIThemeColor> ColorsOf(AppSettings settings, TagScope scope)
+    public static Dictionary<string, UIThemeColor> ColorsOf(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
-        IReadOnlyList<TagStyle> styles = scope switch
-        {
-            TagScope.Persona => settings.PersonaTags,
-            TagScope.World => settings.WorldTags,
-            _ => settings.Tags
-        };
+        IReadOnlyList<TagStyle> styles = settings.Tags;
         Dictionary<string, UIThemeColor> colors = [with(StringComparer.OrdinalIgnoreCase)];
 
         for (var i = 0; i < styles.Count; i++)

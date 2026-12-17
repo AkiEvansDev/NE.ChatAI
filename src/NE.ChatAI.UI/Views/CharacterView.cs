@@ -12,27 +12,19 @@ internal static class CharacterView
                     new ContainerComponent()
                         .SetHeight(UILayoutLength.Fill())
                         .SetRow(1, UIGridUnit.Auto())
-                        .AddRow(UIGridUnit.Auto())
                         .AddRow(UIGridUnit.Star())
                         .AddChild(CardEditor.CreateHead()
                             .SetMargin(UIThickness.All(0, 0, 0, 12))
                             .SetPlacement(1, 1, 24, 1)
                         )
-                        .AddChild(UIForm.Row(
-                                CardEditor.PersonaField("chatai.character.persona.hint"),
-                                CardEditor.WorldField("chatai.character.world.hint")
-                            )
-                            .SetMargin(UIThickness.All(0, 0, 0, 12))
+                        .AddChild(CardEditor.FillArea<ShellController>("chatai.character.description", static x => x.CardDescription, expandable: true, hint: "chatai.character.description.hint")
                             .SetPlacement(1, 2, 24, 1)
                         )
-                        .AddChild(CardEditor.FillArea<ShellController>("chatai.character.description", static x => x.CardDescription, expandable: true)
-                            .SetPlacement(1, 3, 24, 1)
-                        )
                 )
-                .AddTab("greetings", "chatai.character.greetings", CardEditor.Scroll(CreateGreetings()))
                 .AddTab("examples", "chatai.character.examples",
                     CardEditor.FillArea<ShellController>("chatai.character.example-messages", static x => x.CharacterExampleMessages, lineNumbers: true, hint: "chatai.character.example-messages.hint")
                 )
+                .AddTab("greetings", "chatai.character.greetings", CardEditor.Scroll(CreateGreetings()))
                 .AddTab("gallery", "chatai.character.gallery",
                     CardEditor.Scroll(
                         PictureFields.Gallery<ShellController>(
@@ -50,11 +42,14 @@ internal static class CharacterView
                 .AddTab("more", "chatai.character.more",
                     CardEditor.Scroll(
                         UILayout.Stack(12,
+                            UIForm.Row(
+                                CardEditor.PersonaField("chatai.character.persona.hint"),
+                                CardEditor.WorldField("chatai.character.world.hint")
+                            ),
                             PictureFields.Background<ShellController>("chatai.character.background", "chatai.character.background.hint", static x => x.CharacterBackground, nameof(ShellController.SaveCharacterBackgroundAsync), nameof(ShellController.RemoveCharacterBackgroundAsync), static x => x.CardName, static x => x.CardAvatar.Value),
-                            CardEditor.Area<ShellController>("chatai.character.personality", static x => x.CharacterPersonality, 6, expandable: true),
-                            CardEditor.Area<ShellController>("chatai.character.scenario", static x => x.CharacterScenario, 6, expandable: true),
-                            CardEditor.Area<ShellController>("chatai.character.authors-note", static x => x.CharacterAuthorsNote, 4, hint: "chatai.character.authors-note.hint"),
-                            CardEditor.Area<ShellController>("chatai.character.post-history", static x => x.CharacterPostHistoryInstructions, 8, hint: "chatai.character.post-history.hint")
+                            CardEditor.Area<ShellController>("chatai.character.personality", static x => x.CharacterPersonality, 6, expandable: true, hint: "chatai.character.personality.hint"),
+                            CardEditor.Area<ShellController>("chatai.character.scenario", static x => x.CharacterScenario, 6, expandable: true, hint: "chatai.character.scenario.hint"),
+                            CardEditor.Area<ShellController>("chatai.character.authors-note", static x => x.CharacterAuthorsNote, 4, hint: "chatai.character.authors-note.hint")
                         )
                     )
                 )

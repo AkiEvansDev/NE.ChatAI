@@ -85,12 +85,8 @@ internal abstract partial class ShellController
     private IReadOnlyList<ChatSummary> _chats = [];
     private long _chatsVersion;
     private long _loadedPanelVersion;
-    private Dictionary<string, UIThemeColor> _characterTagColors = [with(StringComparer.OrdinalIgnoreCase)];
-    private IReadOnlyList<TagStyle> _characterTagStyles = [];
-    private Dictionary<string, UIThemeColor> _personaTagColors = [with(StringComparer.OrdinalIgnoreCase)];
-    private IReadOnlyList<TagStyle> _personaTagStyles = [];
-    private Dictionary<string, UIThemeColor> _worldTagColors = [with(StringComparer.OrdinalIgnoreCase)];
-    private IReadOnlyList<TagStyle> _worldTagStyles = [];
+    private Dictionary<string, UIThemeColor> _tagColors = [with(StringComparer.OrdinalIgnoreCase)];
+    private IReadOnlyList<TagStyle> _tagStyles = [];
 
     /// <summary>The persona new chats are started as; none, and the reader is "User".</summary>
     protected string? DefaultPersonaId { get; private set; }
@@ -230,12 +226,8 @@ internal abstract partial class ShellController
         KnownWorlds = snapshot.Worlds;
         KnownProfiles = snapshot.Profiles;
         KnownBlueprints = snapshot.Blueprints;
-        _characterTagColors = TagBadges.ColorsOf(snapshot.Settings, TagScope.Character);
-        _characterTagStyles = snapshot.Settings.Tags;
-        _personaTagColors = TagBadges.ColorsOf(snapshot.Settings, TagScope.Persona);
-        _personaTagStyles = snapshot.Settings.PersonaTags;
-        _worldTagColors = TagBadges.ColorsOf(snapshot.Settings, TagScope.World);
-        _worldTagStyles = snapshot.Settings.WorldTags;
+        _tagColors = TagBadges.ColorsOf(snapshot.Settings);
+        _tagStyles = snapshot.Settings.Tags;
         DefaultPersonaId = snapshot.Settings.Persona is string persona && KnownPersonas.Any(stored => stored.Id == persona) ? persona : null;
         _loadedPanelVersion = Data.PanelVersion == snapshot.PanelVersion ? snapshot.PanelVersion : 0;
 
@@ -247,7 +239,7 @@ internal abstract partial class ShellController
         {
             ShowCardWorlds(_editingCardWorld);
 
-            if (_editingCardScope == TagScope.Profile)
+            if (_editingCardKind == CardKind.Profile)
                 ShowCardBlueprints(_editingCardBlueprint, includeNone: false);
         }
 
@@ -350,7 +342,7 @@ internal abstract partial class ShellController
         if (patchTags)
         {
             if (PersonaRows.TryGet(id, out CardRow? row))
-                TagBadges.Fill(row.Tags, persona.Tags, _personaTagStyles, _personaTagColors);
+                TagBadges.Fill(row.Tags, persona.Tags, _tagStyles, _tagColors);
 
             ShowTagFilter();
         }
@@ -365,7 +357,7 @@ internal abstract partial class ShellController
         if (patchTags)
         {
             if (WorldRows.TryGet(id, out CardRow? row))
-                TagBadges.Fill(row.Tags, world.Tags, _worldTagStyles, _worldTagColors);
+                TagBadges.Fill(row.Tags, world.Tags, _tagStyles, _tagColors);
 
             ShowTagFilter();
         }
@@ -380,11 +372,14 @@ internal abstract partial class ShellController
         if (patchTags)
         {
             if (ProfileRows.TryGet(id, out CardRow? row))
-                TagBadges.Fill(row.Tags, profile.Tags, _characterTagStyles, _characterTagColors);
+                TagBadges.Fill(row.Tags, profile.Tags, _tagStyles, _tagColors);
 
             PatchChatTagsForProfile(id, profile.Tags);
             ShowTagFilter();
         }
+
+        if (string.Equals(_panelProfileId, id, StringComparison.Ordinal))
+            ShowPanelCharacter();
 
         OnCardsLoaded();
     }
@@ -413,7 +408,7 @@ internal abstract partial class ShellController
         if (patchTags)
         {
             if (CharacterRows.TryGet(id, out CardRow? row))
-                TagBadges.Fill(row.Tags, character.Tags, _characterTagStyles, _characterTagColors);
+                TagBadges.Fill(row.Tags, character.Tags, _tagStyles, _tagColors);
 
             PatchChatTagsForCharacter(id, character.Tags);
             ShowTagFilter();
@@ -442,23 +437,27 @@ internal abstract partial class ShellController
     protected void PatchKnownBlueprint(string id, Blueprint blueprint)
     {
         KnownBlueprints = ReplaceKnownDocument(KnownBlueprints, id, blueprint);
+
+        if (_panelProfileId is not null)
+            ShowPanelCharacter();
+
         OnCardsLoaded();
     }
 
-    protected void PatchCardRowAvatar(TagScope scope, string id, string? avatar)
+    protected void PatchCardRowAvatar(CardKind kind, string id, string? avatar)
     {
-        RecursiveCollection<CardRow> rows = scope switch
+        RecursiveCollection<CardRow> rows = kind switch
         {
-            TagScope.Persona => PersonaRows,
-            TagScope.World => WorldRows,
-            TagScope.Profile => ProfileRows,
+            CardKind.Persona => PersonaRows,
+            CardKind.World => WorldRows,
+            CardKind.Profile => ProfileRows,
             _ => CharacterRows
         };
 
         if (rows.TryGet(id, out CardRow? row))
             row.Avatar = avatar;
 
-        var expectedPanelKey = scope == TagScope.Profile ? "profile:" + id : scope == TagScope.Character ? id : null;
+        var expectedPanelKey = kind == CardKind.Profile ? "profile:" + id : kind == CardKind.Character ? id : null;
 
         if (expectedPanelKey is not null && string.Equals(PanelCharacter.Id, expectedPanelKey, StringComparison.Ordinal))
             PanelCharacter.Avatar = avatar;
@@ -478,17 +477,17 @@ internal abstract partial class ShellController
     {
     }
 
-    /// <summary>The filter menu's tags for the list currently shown; each kind of card keeps its own tags.</summary>
+    /// <summary>The filter menu's tags for the list currently shown, styled by the shared tag catalog.</summary>
     private void ShowTagFilter()
     {
-        (IEnumerable<string> source, IReadOnlyList<TagStyle> styles, IReadOnlyDictionary<string, UIThemeColor> colors) = PanelList switch
+        IEnumerable<string> source = PanelList switch
         {
-            PersonasList => (KnownPersonas.SelectMany(static stored => stored.Document.Tags), _personaTagStyles, _personaTagColors),
-            WorldsList => (KnownWorlds.SelectMany(static stored => stored.Document.Tags), _worldTagStyles, _worldTagColors),
-            ProfilesList => (KnownProfiles.SelectMany(static stored => stored.Document.Tags), _characterTagStyles, _characterTagColors),
-            _ => (KnownCharacters.SelectMany(static stored => stored.Document.Tags), _characterTagStyles, _characterTagColors)
+            PersonasList => KnownPersonas.SelectMany(static stored => stored.Document.Tags),
+            WorldsList => KnownWorlds.SelectMany(static stored => stored.Document.Tags),
+            ProfilesList => KnownProfiles.SelectMany(static stored => stored.Document.Tags),
+            _ => KnownCharacters.SelectMany(static stored => stored.Document.Tags)
         };
-        IReadOnlyList<string> knownTags = TagCatalog.Order(source, styles);
+        IReadOnlyList<string> knownTags = TagCatalog.Order(source, _tagStyles);
 
         if (TagFilter.Count > 0)
         {
@@ -513,14 +512,14 @@ internal abstract partial class ShellController
             if (TagFilterOptions.TryGet(tag, out OptionItem? existing))
             {
                 existing.BadgeTitle = tag;
-                existing.BadgeColor = colors.TryGetValue(tag, out UIThemeColor color) ? color : null;
+                existing.BadgeColor = _tagColors.TryGetValue(tag, out UIThemeColor color) ? color : null;
 
                 if (!string.Equals(TagFilterOptions[i].Id, tag, StringComparison.Ordinal))
                     _ = TagFilterOptions.Move(tag, i);
             }
             else
             {
-                TagFilterOptions.Insert(i, TagBadges.OptionOf(tag, colors));
+                TagFilterOptions.Insert(i, TagBadges.OptionOf(tag, _tagColors));
             }
         }
     }
@@ -545,7 +544,7 @@ internal abstract partial class ShellController
                 .ThenBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase)
         ];
 
-        SyncCardRows(CharacterRows, shown, Pictures.CharacterThumbnailOf, _characterTagStyles, _characterTagColors, OpenCharacterId);
+        SyncCardRows(CharacterRows, shown, Pictures.CharacterThumbnailOf, _tagStyles, _tagColors, OpenCharacterId);
         CharactersEmpty = new UIPhrase(KnownCharacters.Count == 0 ? "chatai.chats.no-characters" : "chatai.chats.no-match");
     }
 
@@ -609,7 +608,7 @@ internal abstract partial class ShellController
                 .ThenBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase)
         ];
 
-        SyncCardRows(PersonaRows, shown, Pictures.PersonaThumbnailOf, _personaTagStyles, _personaTagColors, activePersonaId);
+        SyncCardRows(PersonaRows, shown, Pictures.PersonaThumbnailOf, _tagStyles, _tagColors, activePersonaId);
         PersonasEmpty = new UIPhrase(KnownPersonas.Count == 0 ? "chatai.chats.no-personas" : "chatai.chats.no-match");
     }
 
@@ -623,7 +622,7 @@ internal abstract partial class ShellController
                 .ThenBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase)
         ];
 
-        SyncCardRows(WorldRows, shown, Pictures.WorldThumbnailOf, _worldTagStyles, _worldTagColors, ActiveWorldId);
+        SyncCardRows(WorldRows, shown, Pictures.WorldThumbnailOf, _tagStyles, _tagColors, ActiveWorldId);
         WorldsEmpty = new UIPhrase(KnownWorlds.Count == 0 ? "chatai.chats.no-worlds" : "chatai.chats.no-match");
     }
 
@@ -637,7 +636,7 @@ internal abstract partial class ShellController
                 .ThenBy(static stored => stored.Document.Name, StringComparer.CurrentCultureIgnoreCase)
         ];
 
-        SyncCardRows(ProfileRows, shown, Pictures.ProfileThumbnailOf, _characterTagStyles, _characterTagColors, ActiveProfileId);
+        SyncCardRows(ProfileRows, shown, Pictures.ProfileThumbnailOf, _tagStyles, _tagColors, ActiveProfileId);
         ProfilesEmpty = new UIPhrase(KnownProfiles.Count == 0 ? "chatai.chats.no-profiles" : "chatai.chats.no-match");
     }
 
@@ -717,12 +716,15 @@ internal abstract partial class ShellController
                 _ = ChatEntries.Remove(ChatEntries[i].Id);
         }
 
+        Dictionary<string, ResolvedChatBlueprint?>? resolvedProfiles = null;
+
         for (var i = 0; i < chats.Count; i++)
         {
             ChatSummary chat = chats[i];
             UIPhrase title = EntryTitle(chat);
             var effectiveName = !string.IsNullOrWhiteSpace(chat.ProfileName) ? chat.ProfileName : chat.CharacterName;
-            var preview = Preview(chat.LastText, chat.LastIsGreeting, chat.CharacterId, chat.PersonaId, effectiveName, chat.ProfileId);
+            resolvedProfiles ??= chat.LastIsGreeting && chat.ProfileId is not null ? [with(StringComparer.Ordinal)] : null;
+            var preview = Preview(chat.LastText, chat.LastIsGreeting, chat.CharacterId, chat.PersonaId, effectiveName, chat.ProfileId, resolvedProfiles);
             UIPhrase description = UIPhrase.Text(preview);
             UIVisibility descriptionVisibility = preview.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
             UIVisibility activeVisibility = chat.Id == OpenChatId ? UIVisibility.Visible : UIVisibility.Collapsed;
@@ -761,41 +763,67 @@ internal abstract partial class ShellController
             : UIPhrase.Of("chatai.chats.at", ("at", new UIMoment(chat.LastAt, UITimestampFormat.Relative)));
     }
 
-    /// <summary>The chat's last words on one line, with greeting name macros expanded and inline markup taken off.</summary>
-    private string Preview(string lastText, bool expandNames, string? characterId, string? chatPersonaId, string? fallbackCharacterName = null, string? profileId = null)
+    /// <summary>The chat's last words on one line, with greeting macros expanded and inline markup taken off.</summary>
+    private string Preview(string lastText, bool expandNames, string? characterId, string? chatPersonaId, string? fallbackCharacterName = null, string? profileId = null, Dictionary<string, ResolvedChatBlueprint?>? resolvedProfiles = null)
     {
-        var expanded = expandNames ? ExpandPreviewNames(lastText, characterId, chatPersonaId, fallbackCharacterName, profileId) : lastText;
+        var expanded = expandNames ? ExpandPreviewNames(lastText, characterId, chatPersonaId, fallbackCharacterName, profileId, resolvedProfiles) : lastText;
         var text = UIInlineMarkup.ToPlainText(expanded).ReplaceLineEndings(" ").Trim();
 
         return text.Length <= PreviewLength ? text : string.Concat(text.AsSpan(0, PreviewLength), "…");
     }
 
-    private string ExpandPreviewNames(string text, string? characterId, string? chatPersonaId, string? fallbackCharacterName, string? profileId)
+    private string ExpandPreviewNames(string text, string? characterId, string? chatPersonaId, string? fallbackCharacterName, string? profileId, Dictionary<string, ResolvedChatBlueprint?>? resolvedProfiles = null)
     {
         if (!text.Contains("{{", StringComparison.Ordinal))
             return text;
 
         Character? character = characterId is null ? null : KnownCharacters.FirstOrDefault(stored => stored.Id == characterId)?.Document;
-        CharacterProfile? profile = profileId is null ? null : KnownProfiles.FirstOrDefault(stored => stored.Id == profileId)?.Document;
-        var characterName = !string.IsNullOrWhiteSpace(profile?.Name)
-            ? profile.Name
+        ResolvedChatBlueprint? resolvedProfile = null;
+
+        if (profileId is not null)
+        {
+            if (resolvedProfiles is not null && resolvedProfiles.TryGetValue(profileId, out ResolvedChatBlueprint? cached))
+            {
+                resolvedProfile = cached;
+            }
+            else
+            {
+                resolvedProfile = ResolveKnownProfile(profileId, !string.IsNullOrWhiteSpace(fallbackCharacterName) ? fallbackCharacterName : AppName);
+                resolvedProfiles?[profileId] = resolvedProfile;
+            }
+        }
+
+        var characterName = resolvedProfile is not null
+            ? resolvedProfile.CharacterName
             : !string.IsNullOrWhiteSpace(fallbackCharacterName)
                 ? fallbackCharacterName
                 : !string.IsNullOrWhiteSpace(character?.Name) ? character.Name : AppName;
-        var cardPersona = !string.IsNullOrWhiteSpace(character?.Persona) ? character.Persona : profile?.Persona;
-        var effectivePersonaId = !string.IsNullOrWhiteSpace(chatPersonaId)
-            ? chatPersonaId
-            : !string.IsNullOrWhiteSpace(cardPersona) ? cardPersona : DefaultPersonaId;
+        var cardPersona = !string.IsNullOrWhiteSpace(character?.Persona) ? character.Persona : resolvedProfile?.Character?.Persona;
+        var userName = ResolvePersonaUserName(chatPersonaId, cardPersona);
+
+        return Macros.RenderText(text, characterName, userName, resolvedProfile?.Macros);
+    }
+
+    protected ResolvedChatBlueprint? ResolveKnownProfile(string? profileId, string fallbackName)
+    {
+        if (profileId is null || KnownProfiles.FirstOrDefault(stored => stored.Id == profileId)?.Document is not CharacterProfile profile)
+            return null;
+
+        (var blueprintId, Blueprint blueprint) = FindKnownBlueprint(profile.Blueprint);
+
+        return BlueprintEngine.ResolveProfile(blueprintId is not null ? blueprint : null, profile, profileId, fallbackName, blueprintId);
+    }
+
+    protected string ResolvePersonaUserName(string? primaryPersonaId, string? fallbackPersonaId = null)
+    {
+        var effectivePersonaId = !string.IsNullOrWhiteSpace(primaryPersonaId)
+            ? primaryPersonaId
+            : !string.IsNullOrWhiteSpace(fallbackPersonaId) ? fallbackPersonaId : DefaultPersonaId;
         var personaName = effectivePersonaId is null
             ? null
             : KnownPersonas.FirstOrDefault(stored => stored.Id == effectivePersonaId)?.Document.Name;
-        var userName = string.IsNullOrWhiteSpace(personaName) ? DefaultUserName : personaName;
 
-        return Macros.Render(text, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["char"] = characterName,
-            ["user"] = userName
-        });
+        return string.IsNullOrWhiteSpace(personaName) ? DefaultUserName : personaName;
     }
 
     protected string? CharacterOfChat(string chatId)
@@ -857,10 +885,10 @@ internal abstract partial class ShellController
         }
     }
 
-    protected void ShowLastWords(string chatId, string lastText, bool bumpToTop = false, bool lastIsGreeting = false)
+    protected void ShowLastWords(string chatId, string lastText, bool bumpToTop = false, bool lastIsGreeting = false, string? personaId = null)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        ChatSummary? updatedSummary = UpdateChatSummary(chatId, lastText, bumpToTop, lastIsGreeting, now);
+        ChatSummary? updatedSummary = UpdateChatSummary(chatId, lastText, bumpToTop, lastIsGreeting, now, personaId);
 
         if (!ChatEntries.TryGet(chatId, out ChatRow? entry))
             return;
@@ -879,7 +907,7 @@ internal abstract partial class ShellController
         }
     }
 
-    private ChatSummary? UpdateChatSummary(string chatId, string lastText, bool bumpToTop, bool lastIsGreeting, DateTimeOffset now)
+    private ChatSummary? UpdateChatSummary(string chatId, string lastText, bool bumpToTop, bool lastIsGreeting, DateTimeOffset now, string? personaId = null)
     {
         var index = -1;
 
@@ -896,9 +924,10 @@ internal abstract partial class ShellController
             return null;
 
         ChatSummary current = _chats[index];
+        var nextPersonaId = personaId ?? current.PersonaId;
         ChatSummary updated = bumpToTop
-            ? current with { LastAt = now, LastText = lastText, LastIsGreeting = lastIsGreeting }
-            : current with { LastText = lastText, LastIsGreeting = lastIsGreeting };
+            ? current with { LastAt = now, LastText = lastText, LastIsGreeting = lastIsGreeting, PersonaId = nextPersonaId }
+            : current with { LastText = lastText, LastIsGreeting = lastIsGreeting, PersonaId = nextPersonaId };
 
         List<ChatSummary> next = [.. _chats];
 
@@ -998,16 +1027,16 @@ internal abstract partial class ShellController
 
     [UICommand]
     public UICommandResult AskDeletePanelCard(string cardId)
-        => AskDeleteCardByScope(PanelScopeOf(PanelList), cardId);
+        => AskDeleteCardByKind(PanelCardKindOf(PanelList), cardId);
 
-    private UICommandResult AskDeleteCardByScope(TagScope scope, string cardId)
+    private UICommandResult AskDeleteCardByKind(CardKind kind, string cardId)
     {
         if (!Slug.IsValidId(cardId))
             return UICommandResult.Ok();
 
-        if ((scope == TagScope.Character && (Activity.IsCharacterGenerating(cardId) || (IsGenerating && cardId == OpenCharacterId)))
-            || (scope == TagScope.Profile && (Activity.IsProfileGenerating(cardId) || (IsGenerating && cardId == ActiveProfileId)))
-            || (scope == TagScope.Persona && Activity.IsPersonaGenerating(cardId)))
+        if ((kind == CardKind.Character && (Activity.IsCharacterGenerating(cardId) || (IsGenerating && cardId == OpenCharacterId)))
+            || (kind == CardKind.Profile && (Activity.IsProfileGenerating(cardId) || (IsGenerating && cardId == ActiveProfileId)))
+            || (kind == CardKind.Persona && Activity.IsPersonaGenerating(cardId)))
         {
             return Notify("chatai.chat.busy", UIColorStyle.Info);
         }
@@ -1017,30 +1046,30 @@ internal abstract partial class ShellController
         string dialogKey;
         string list;
 
-        switch (scope)
+        switch (kind)
         {
-            case TagScope.Persona:
+            case CardKind.Persona:
                 name = KnownPersonas.FirstOrDefault(stored => stored.Id == cardId)?.Document.Name;
                 questionKey = "chatai.persona.delete.question";
                 dialogKey = DeletePersonaDialogKey;
                 list = PersonasList;
                 break;
 
-            case TagScope.World:
+            case CardKind.World:
                 name = KnownWorlds.FirstOrDefault(stored => stored.Id == cardId)?.Document.Name;
                 questionKey = "chatai.world.delete.question";
                 dialogKey = DeleteWorldDialogKey;
                 list = WorldsList;
                 break;
 
-            case TagScope.Profile:
+            case CardKind.Profile:
                 name = KnownProfiles.FirstOrDefault(stored => stored.Id == cardId)?.Document.Name;
                 questionKey = "chatai.profile.delete.question";
                 dialogKey = DeleteProfileDialogKey;
                 list = ProfilesList;
                 break;
 
-            case TagScope.Character:
+            case CardKind.Character:
             default:
                 name = KnownCharacters.FirstOrDefault(stored => stored.Id == cardId)?.Document.Name;
                 questionKey = "chatai.character.delete.question";
@@ -1093,7 +1122,7 @@ internal abstract partial class ShellController
         if (_editingCardId == cardId)
         {
             _editingCardId = null;
-            effects.Add(new CloseDialogEffect(DialogKeyOf(_editingCardScope)));
+            effects.Add(new CloseDialogEffect(DialogKeyOf(_editingCardKind)));
         }
 
         switch (list)

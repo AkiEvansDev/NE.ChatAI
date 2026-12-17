@@ -30,7 +30,7 @@ internal sealed partial class ChatController
     [UICommand]
     public async Task<UICommandResult> OpenAuthorCardAsync(string messageId, CancellationToken cancellationToken)
     {
-        TagScope? scope = null;
+        CardKind? kind = null;
         string? cardId = null;
         var busy = false;
 
@@ -49,18 +49,18 @@ internal sealed partial class ChatController
             {
                 if (_profileId is string liveProfileId)
                 {
-                    scope = TagScope.Profile;
+                    kind = CardKind.Profile;
                     cardId = liveProfileId;
                 }
                 else if (_character is not null && _chat.Character is string characterId)
                 {
-                    scope = TagScope.Character;
+                    kind = CardKind.Character;
                     cardId = characterId;
                 }
             }
             else if (role == MessageRole.User && _persona is not null && _personaId is string personaId)
             {
-                scope = TagScope.Persona;
+                kind = CardKind.Persona;
                 cardId = personaId;
             }
         }, cancellationToken).ConfigureAwait(false);
@@ -68,7 +68,7 @@ internal sealed partial class ChatController
         if (busy)
             return Notify("chatai.chat.busy", UIColorStyle.Info);
 
-        return scope is TagScope targetScope && cardId is not null && await OpenCardEditorAsync(targetScope, cardId, cancellationToken).ConfigureAwait(false) is string dialogKey
+        return kind is CardKind targetKind && cardId is not null && await OpenCardEditorAsync(targetKind, cardId, cancellationToken).ConfigureAwait(false) is string dialogKey
             ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
             : UICommandResult.Ok();
     }

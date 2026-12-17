@@ -1,6 +1,4 @@
-using System;
 using System.Collections.Generic;
-using System.Linq.Expressions;
 using NE.ChatAI.Characters;
 using NE.ChatAI.Controllers;
 
@@ -86,8 +84,8 @@ internal sealed class BlueprintView : ShellView, IUIViewDefinition
                 .AddTab(BlueprintController.CategoriesTab, "chatai.blueprint.categories.title", CreateCategoriesTab())
                 .AddTab(BlueprintController.TemplateTab, "chatai.blueprint.template.tab", CreateTemplateTab())
                 .AddTab(BlueprintController.DescriptionTab, "chatai.character.description", CreateDescriptionTab())
-                .AddTab(BlueprintController.GreetingsTab, "chatai.character.greetings", CreateGreetingsTab())
                 .AddTab(BlueprintController.ExamplesTab, "chatai.character.examples", CreateExamplesTab())
+                .AddTab(BlueprintController.GreetingsTab, "chatai.character.greetings", CreateGreetingsTab())
                 .AddTab(BlueprintController.GalleryTab, "chatai.character.gallery", CreateGalleryTab())
                 .AddTab(BlueprintController.MoreTab, "chatai.character.more", CreateMoreTab())
                 .BindVisibility<BlueprintController>(static x => x.EditorVisibility)
@@ -176,42 +174,18 @@ internal sealed class BlueprintView : ShellView, IUIViewDefinition
         );
 
     private static ContainerComponent CreateTemplateTab()
-        => new ContainerComponent()
-            .SetHeight(UILayoutLength.Fill())
-            .SetRow(1, UIGridUnit.Auto())
-            .AddRow(UIGridUnit.Star())
-            .AddRow(UIGridUnit.Auto())
-            .AddChild(UIText.Note("chatai.blueprint.template.hint")
-                .SetMargin(UIThickness.All(0, 0, 0, 12))
-                .SetPlacement(1, 1, 24, 1)
-            )
-            .AddChild(SettingsEditors.MacroInput("chatai.blueprint.template.field", 20, lineNumbers: true)
-                .SetHeight(UILayoutLength.Fill())
-                .SetMinHeight(UILayoutLength.Absolute(320))
-                .SetVerticalAlignment(UIAlignment.Stretch)
-                .BindValue<BlueprintController>(static x => x.Template)
-                .OnChange(nameof(BlueprintController.SaveBlueprintAsync))
-                .SetPlacement(1, 2, 24, 1)
-            )
-            .AddChild(UIButtons.Outline("chatai.blueprint.template.generate", AppIcons.Outline(AppIcons.Blueprint))
+        => CardEditor.FillArea<BlueprintController>("chatai.blueprint.template.field", static x => x.Template, lineNumbers: true, hint: "chatai.blueprint.template.hint", saveCommand: nameof(BlueprintController.SaveBlueprintAsync), minHeight: 320,
+            headerAction: UIButtons.Ghost("chatai.blueprint.template.generate", AppIcons.Outline(AppIcons.Blueprint))
+                .SetSize(UISize.Small)
+                .SetTooltip("chatai.blueprint.template.generate.hint")
                 .OnClick(nameof(BlueprintController.GenerateDefaultTemplateAsync))
-                .SetHorizontalAlignment(UIAlignment.Start)
-                .SetMargin(UIThickness.All(0, 12, 0, 0))
-                .SetPlacement(1, 3, 24, 1)
-            );
+        );
 
     private static ContainerComponent CreateDescriptionTab()
-        => new ContainerComponent()
-            .SetHeight(UILayoutLength.Fill())
-            .SetRow(1, UIGridUnit.Star())
-            .AddChild(SettingsEditors.MacroInput("chatai.character.description", 20, expandable: true)
-                .SetHeight(UILayoutLength.Fill())
-                .SetMinHeight(UILayoutLength.Absolute(320))
-                .SetVerticalAlignment(UIAlignment.Stretch)
-                .BindValue<BlueprintController>(static x => x.BlueprintDescription)
-                .OnChange(nameof(BlueprintController.SaveBlueprintAsync))
-                .SetPlacement(1, 1, 24, 1)
-            );
+        => CardEditor.FillArea<BlueprintController>("chatai.character.description", static x => x.BlueprintDescription, lineNumbers: true, hint: "chatai.blueprint.description.hint", saveCommand: nameof(BlueprintController.SaveBlueprintAsync), minHeight: 320);
+
+    private static ContainerComponent CreateExamplesTab()
+        => CardEditor.FillArea<BlueprintController>("chatai.character.example-messages", static x => x.BlueprintExampleMessages, lineNumbers: true, hint: "chatai.character.example-messages.hint", saveCommand: nameof(BlueprintController.SaveBlueprintAsync), minHeight: 320);
 
     private static StackPanelComponent CreateGreetingsTab()
         => UILayout.Stack(10,
@@ -234,24 +208,6 @@ internal sealed class BlueprintView : ShellView, IUIViewDefinition
                 .SetHorizontalAlignment(UIAlignment.Start)
         );
 
-    private static ContainerComponent CreateExamplesTab()
-        => new ContainerComponent()
-            .SetHeight(UILayoutLength.Fill())
-            .SetRow(1, UIGridUnit.Star())
-            .AddRow(UIGridUnit.Auto())
-            .AddChild(SettingsEditors.MacroInput("chatai.character.example-messages", 16, lineNumbers: true)
-                .SetHeight(UILayoutLength.Fill())
-                .SetMinHeight(UILayoutLength.Absolute(320))
-                .SetVerticalAlignment(UIAlignment.Stretch)
-                .BindValue<BlueprintController>(static x => x.BlueprintExampleMessages)
-                .OnChange(nameof(BlueprintController.SaveBlueprintAsync))
-                .SetPlacement(1, 1, 24, 1)
-            )
-            .AddChild(UIText.Note("chatai.character.example-messages.hint")
-                .SetMargin(UIThickness.All(0, 4, 0, 0))
-                .SetPlacement(1, 2, 24, 1)
-            );
-
     private static StackPanelComponent CreateGalleryTab()
         => PictureFields.Gallery<BlueprintController>(
             BlueprintController.GallerySearchId,
@@ -267,18 +223,8 @@ internal sealed class BlueprintView : ShellView, IUIViewDefinition
     private static StackPanelComponent CreateMoreTab()
         => UILayout.Stack(12,
             PictureFields.Background<BlueprintController>("chatai.character.background", "chatai.character.background.hint", static x => x.BlueprintBackground, nameof(BlueprintController.SaveBlueprintBackgroundAsync), nameof(BlueprintController.RemoveBlueprintBackgroundAsync), static x => x.BlueprintName),
-            BlueprintArea("chatai.character.authors-note", static x => x.BlueprintAuthorsNote, 4, hint: "chatai.character.authors-note.hint"),
-            BlueprintArea("chatai.character.post-history", static x => x.BlueprintPostHistoryInstructions, 8, hint: "chatai.character.post-history.hint")
+            CardEditor.Area<BlueprintController>("chatai.character.authors-note", static x => x.BlueprintAuthorsNote, 4, hint: "chatai.character.authors-note.hint", saveCommand: nameof(BlueprintController.SaveBlueprintAsync))
         );
-
-    private static IVisualComponent BlueprintArea(string title, Expression<Func<BlueprintController, object?>> property, int rows, bool expandable = false, string? hint = null)
-    {
-        CodeInputComponent field = SettingsEditors.MacroInput(title, rows, expandable: expandable)
-            .BindValue(property)
-            .OnChange(nameof(BlueprintController.SaveBlueprintAsync));
-
-        return hint is null ? field : UIForm.Field(field, hint);
-    }
 
     protected override IReadOnlyList<UIDialog> CreatePageDialogs()
         =>

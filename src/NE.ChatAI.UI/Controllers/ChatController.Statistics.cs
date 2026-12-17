@@ -70,9 +70,6 @@ internal sealed partial class TurnChartItem : RecursiveObservable, IBindableItem
     public partial int? History { get; set; }
 
     [RecursiveMember]
-    public partial int? PostHistory { get; set; }
-
-    [RecursiveMember]
     public partial int? Instruction { get; set; }
 
     [RecursiveMember]
@@ -352,7 +349,6 @@ internal sealed partial class ChatController
             Story = compact ? null : NullableTokens(story),
             AuthorsNote = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.AuthorsNote)),
             History = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.History)),
-            PostHistory = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.PostHistory)),
             Instruction = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Instruction)),
             Impersonate = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Impersonate)),
             Opening = compact ? null : NullableTokens(BlockTokens(blocks, PromptBlocks.Opening)),

@@ -29,8 +29,6 @@ internal sealed partial class ImportLine : RecursiveObservable, IBindableItem
 /// <summary>Import, archive export, and built-in defaults restoration on <c>/settings</c>.</summary>
 internal sealed partial class SettingsController
 {
-    public const long MaxImportBytes = 64 * 1024 * 1024;
-
     [RecursiveMember]
     public partial string? ImportSelectionId { get; set; }
 
@@ -92,24 +90,35 @@ internal sealed partial class SettingsController
 
     private async Task<bool> ImportFileAsync(UIUploadFile file, CancellationToken cancellationToken)
     {
-        if (file.Size > MaxImportBytes)
-        {
-            Report(file, new UIPhrase("chatai.import.too-large"));
-            return false;
-        }
-
-        byte[] content;
         UIUploadedFile opened = await Context.Uploads.OpenAsync(Context.Handle, file.FileId, cancellationToken: cancellationToken).ConfigureAwait(false);
 
         await using (opened.ConfigureAwait(false))
         {
-            using MemoryStream buffer = new();
-            await opened.Content.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
-            content = buffer.ToArray();
-        }
+            if (!opened.Content.CanSeek)
+            {
+                FileStream seekableCopy = new(Path.Combine(Path.GetTempPath(), $"chatai-upload-{Guid.NewGuid():N}.tmp"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
 
-        if (DataArchive.IsZip(content))
-            return await ImportArchiveAsync(file, content, cancellationToken).ConfigureAwait(false);
+                await using (seekableCopy.ConfigureAwait(false))
+                {
+                    await opened.Content.CopyToAsync(seekableCopy, 65536, cancellationToken).ConfigureAwait(false);
+                    seekableCopy.Position = 0;
+
+                    return await ImportSeekableFileAsync(file, seekableCopy, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            return await ImportSeekableFileAsync(file, opened.Content, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> ImportSeekableFileAsync(UIUploadFile file, Stream contentStream, CancellationToken cancellationToken)
+    {
+        if (await IsZipStreamAsync(contentStream, cancellationToken).ConfigureAwait(false))
+            return await ImportArchiveAsync(file, contentStream, cancellationToken).ConfigureAwait(false);
+
+        using MemoryStream buffer = new();
+        await contentStream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+        var content = buffer.ToArray();
 
         if (PngText.IsPng(content) || LooksLikeCard(content))
         {
@@ -137,6 +146,26 @@ internal sealed partial class SettingsController
         return false;
     }
 
+    private static async Task<bool> IsZipStreamAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        var header = new byte[4];
+        var offset = 0;
+
+        while (offset < header.Length)
+        {
+            var read = await stream.ReadAsync(header.AsMemory(offset, header.Length - offset), cancellationToken).ConfigureAwait(false);
+
+            if (read == 0)
+                break;
+
+            offset += read;
+        }
+
+        stream.Position = 0;
+
+        return DataArchive.IsZip(header.AsSpan(0, offset));
+    }
+
     private void Report(UIUploadFile file, List<UIPhrase> parts)
     {
         UIPhrase combined = parts[0];
@@ -150,7 +179,7 @@ internal sealed partial class SettingsController
     private void Report(UIUploadFile file, UIPhrase result)
         => ImportResults.Add(new ImportLine { Id = ImportResults.Count.ToString(CultureInfo.InvariantCulture), FileName = file.FileName, Result = result });
 
-    private async Task<bool> ImportArchiveAsync(UIUploadFile file, byte[] content, CancellationToken cancellationToken)
+    private async Task<bool> ImportArchiveAsync(UIUploadFile file, Stream content, CancellationToken cancellationToken)
     {
         if (Activity.IsAnyGenerating)
         {
@@ -299,10 +328,15 @@ internal sealed partial class SettingsController
         if (scopes == DataArchiveScopes.None)
             return Notify("chatai.export.none", UIColorStyle.Info);
 
-        var archive = await DataArchive.ExportAsync(Data, scopes, cancellationToken).ConfigureAwait(false);
         var fileName = string.Create(CultureInfo.InvariantCulture, $"chatai-{DateTimeOffset.UtcNow:yyyy-MM-dd}.zip");
 
-        _ = await Context.Downloads.DownloadAsync(Context.Handle, fileName, "application/zip", archive, cancellationToken).ConfigureAwait(false);
+        _ = await Context.Downloads.DownloadAsync(
+            Context.Handle,
+            fileName,
+            "application/zip",
+            (stream, token) => new ValueTask(DataArchive.ExportAsync(Data, scopes, stream, token)),
+            cancellationToken
+        ).ConfigureAwait(false);
 
         return UICommandResult.Ok();
     }

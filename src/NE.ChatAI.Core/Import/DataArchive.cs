@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,8 +37,8 @@ public sealed record DataArchiveImportSummary(bool Settings, int Presets, int Ch
 public static class DataArchive
 {
     public const string ManifestFile = "chatai-export.json";
-    public const long MaxExpandedBytes = 256L * 1024 * 1024;
 
+    private const int StreamBufferSize = 65536;
     private const string SettingsFile = "settings.json";
     private const string LegacyBlueprintFile = "blueprint.json";
     private const string BlueprintsFolder = "blueprints";
@@ -69,8 +70,19 @@ public static class DataArchive
         ArgumentNullException.ThrowIfNull(data);
 
         using MemoryStream buffer = new();
+        await ExportAsync(data, scopes, buffer, cancellationToken).ConfigureAwait(false);
+        return buffer.ToArray();
+    }
 
-        using (ZipArchive archive = new(buffer, ZipArchiveMode.Create, leaveOpen: true))
+    /// <summary>Streams the selected <paramref name="scopes"/> of <paramref name="data"/> as a <c>.zip</c> archive into <paramref name="destination"/>.</summary>
+    public static async Task ExportAsync(DataFolder data, DataArchiveScopes scopes, Stream destination, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(destination);
+
+        ZipArchive archive = await ZipArchive.CreateAsync(destination, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: null, cancellationToken).ConfigureAwait(false);
+
+        await using (archive.ConfigureAwait(false))
         {
             ArchiveManifest manifest = new()
             {
@@ -112,20 +124,20 @@ public static class DataArchive
             if (scopes.HasFlag(DataArchiveScopes.Chats))
                 await AddChatFilesAsync(archive, data, cancellationToken).ConfigureAwait(false);
         }
-
-        return buffer.ToArray();
     }
 
     private static AppSettings ScopedSettings(AppSettings settings, DataArchiveScopes scopes)
     {
+        AppSettings normalized = settings.NormalizeTags();
+
         if (scopes.HasFlag(DataArchiveScopes.Settings))
         {
-            return settings with
+            return normalized with
             {
                 Format = Document.CurrentFormat,
                 PinHash = null,
-                Persona = scopes.HasFlag(DataArchiveScopes.Content) ? settings.Persona : null,
-                LastChat = scopes.HasFlag(DataArchiveScopes.Chats) ? settings.LastChat : null
+                Persona = scopes.HasFlag(DataArchiveScopes.Content) ? normalized.Persona : null,
+                LastChat = scopes.HasFlag(DataArchiveScopes.Chats) ? normalized.LastChat : null
             };
         }
 
@@ -134,11 +146,9 @@ public static class DataArchive
         return new AppSettings
         {
             Format = Document.CurrentFormat,
-            Persona = includeContent ? settings.Persona : null,
-            LastChat = scopes.HasFlag(DataArchiveScopes.Chats) ? settings.LastChat : null,
-            Tags = includeContent ? settings.Tags : [],
-            PersonaTags = includeContent ? settings.PersonaTags : [],
-            WorldTags = includeContent ? settings.WorldTags : []
+            Persona = includeContent ? normalized.Persona : null,
+            LastChat = scopes.HasFlag(DataArchiveScopes.Chats) ? normalized.LastChat : null,
+            Tags = includeContent ? normalized.Tags : []
         };
     }
 
@@ -160,12 +170,16 @@ public static class DataArchive
 
     private static async Task AddFileEntryAsync(ZipArchive archive, string entryPath, string filePath, CancellationToken cancellationToken)
     {
-        var bytes = await AtomicFile.ReadBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
-        ZipArchiveEntry entry = archive.CreateEntry(entryPath, CompressionLevel.Optimal);
-        Stream output = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
+        FileStream input = new(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, StreamBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
 
-        await using (output.ConfigureAwait(false))
-            await output.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        await using (input.ConfigureAwait(false))
+        {
+            ZipArchiveEntry entry = archive.CreateEntry(entryPath, CompressionLevel.Optimal);
+            Stream output = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+            await using (output.ConfigureAwait(false))
+                await input.CopyToAsync(output, StreamBufferSize, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private static async Task AddPictureFolderAsync(ZipArchive archive, string directory, string archivePrefix, CancellationToken cancellationToken, HashSet<string>? allowedIds = null)
@@ -294,22 +308,82 @@ public static class DataArchive
     {
         ArgumentNullException.ThrowIfNull(data);
 
-        Dictionary<string, byte[]> entries = StripCommonRootFolder(await ReadEntriesAsync(archiveBytes, cancellationToken).ConfigureAwait(false));
-        ArchiveManifest? explicitManifest = entries.TryGetValue(ManifestFile, out var manifestBytes) ? DocumentJson.TryRead<ArchiveManifest>(manifestBytes) : null;
+        using MemoryStream input = MemoryMarshal.TryGetArray(archiveBytes, out ArraySegment<byte> segment) && segment.Array is not null
+            ? new MemoryStream(segment.Array, segment.Offset, segment.Count, writable: false)
+            : new MemoryStream(archiveBytes.ToArray(), writable: false);
 
-        if (entries.ContainsKey(ManifestFile) && explicitManifest is null)
-            return new DataArchiveImportSummary(false, 0, 0, 0, 0, 0);
+        return await ImportAsync(data, input, cancellationToken).ConfigureAwait(false);
+    }
 
-        AppSettings? incomingSettings = entries.TryGetValue(SettingsFile, out var settingsBytes) ? DocumentJson.TryRead<AppSettings>(settingsBytes) : null;
-        ArchiveManifest manifest = explicitManifest ?? new ArchiveManifest
+    /// <summary>Streams and restores the documents, pictures and settings inside <paramref name="archiveStream"/> into <paramref name="data"/>, overwriting matching ids.</summary>
+    public static async Task<DataArchiveImportSummary> ImportAsync(DataFolder data, Stream archiveStream, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(archiveStream);
+
+        if (!archiveStream.CanSeek)
         {
-            Settings = incomingSettings is not null,
-            Content = true,
-            Chats = true
-        };
+            FileStream temporaryStream = new(Path.Combine(Path.GetTempPath(), $"chatai-import-{Guid.NewGuid():N}.tmp"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, StreamBufferSize, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+
+            await using (temporaryStream.ConfigureAwait(false))
+            {
+                await archiveStream.CopyToAsync(temporaryStream, StreamBufferSize, cancellationToken).ConfigureAwait(false);
+                temporaryStream.Position = 0;
+
+                return await ImportSeekableAsync(data, temporaryStream, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return await ImportSeekableAsync(data, archiveStream, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<DataArchiveImportSummary> ImportSeekableAsync(DataFolder data, Stream archiveStream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            ZipArchive archive = await ZipArchive.CreateAsync(archiveStream, ZipArchiveMode.Read, leaveOpen: true, entryNameEncoding: null, cancellationToken).ConfigureAwait(false);
+
+            await using (archive.ConfigureAwait(false))
+                return await ImportArchiveAsync(data, archive, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidDataException)
+        {
+            return new DataArchiveImportSummary(false, 0, 0, 0, 0, 0);
+        }
+    }
+
+    private static async Task<DataArchiveImportSummary> ImportArchiveAsync(DataFolder data, ZipArchive archive, CancellationToken cancellationToken)
+    {
+        Dictionary<string, ZipArchiveEntry> entries = StripCommonRootFolder(IndexEntries(archive));
+        ArchiveManifest manifest;
+        AppSettings? incomingSettings = entries.TryGetValue(SettingsFile, out ZipArchiveEntry? settingsEntry)
+            && await TryReadEntryBytesAsync(settingsEntry, cancellationToken).ConfigureAwait(false) is byte[] settingsBytes
+            ? DocumentJson.TryRead<AppSettings>(settingsBytes)
+            : null;
+
+        if (entries.TryGetValue(ManifestFile, out ZipArchiveEntry? manifestEntry))
+        {
+            if (await TryReadEntryBytesAsync(manifestEntry, cancellationToken).ConfigureAwait(false) is not byte[] manifestBytes
+                || DocumentJson.TryRead<ArchiveManifest>(manifestBytes) is not ArchiveManifest parsedManifest)
+            {
+                return new DataArchiveImportSummary(false, 0, 0, 0, 0, 0);
+            }
+
+            manifest = parsedManifest;
+        }
+        else
+        {
+            manifest = new ArchiveManifest
+            {
+                Settings = incomingSettings is not null,
+                Content = true,
+                Chats = true
+            };
+        }
+
         var placeholderConnectionId = manifest.Settings ? await FindDefaultConnectionPlaceholderAsync(data, cancellationToken).ConfigureAwait(false) : null;
 
-        (string FileName, byte[] Content)? rootBackground = null;
+        (string FileName, ZipArchiveEntry Entry)? rootBackground = null;
         var globalImagesImported = false;
         var presets = 0;
         var characters = 0;
@@ -320,13 +394,13 @@ public static class DataArchive
         var chats = 0;
         List<string> importedConnections = [];
         HashSet<string> validCards = [with(StringComparer.Ordinal)];
-        List<(string Folder, string Id, string FileName, byte[] Content)> companionFiles = [];
-        List<(string CharId, string ImageId, string Ext, byte[] Content)> characterImages = [];
-        List<(string BlueprintId, string ImageId, string Ext, byte[] Content)> blueprintImages = [];
-        List<(string Id, string Ext, byte[] Content)> chatPictures = [];
-        List<(string ChatId, string ImageId, string Ext, byte[] Content)> chatMedia = [];
+        List<(string Folder, string Id, string FileName, ZipArchiveEntry Entry)> companionFiles = [];
+        List<(string CharId, string ImageId, string Ext, ZipArchiveEntry Entry)> characterImages = [];
+        List<(string BlueprintId, string ImageId, string Ext, ZipArchiveEntry Entry)> blueprintImages = [];
+        List<(string Id, string Ext, ZipArchiveEntry Entry)> chatPictures = [];
+        List<(string ChatId, string ImageId, string Ext, ZipArchiveEntry Entry)> chatMedia = [];
 
-        foreach ((var path, var content) in entries.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+        foreach ((var path, ZipArchiveEntry entry) in entries.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
         {
             if (path is ManifestFile or SettingsFile)
                 continue;
@@ -335,7 +409,10 @@ public static class DataArchive
 
             if (parts.Length == 1)
             {
-                if (manifest.Content && string.Equals(parts[0], LegacyBlueprintFile, StringComparison.OrdinalIgnoreCase) && DocumentJson.TryRead<Blueprint>(content) is Blueprint legacyBlueprint)
+                if (manifest.Content
+                    && string.Equals(parts[0], LegacyBlueprintFile, StringComparison.OrdinalIgnoreCase)
+                    && await TryReadEntryBytesAsync(entry, cancellationToken).ConfigureAwait(false) is byte[] legacyBlueprintBytes
+                    && DocumentJson.TryRead<Blueprint>(legacyBlueprintBytes) is Blueprint legacyBlueprint)
                 {
                     var legacyName = string.IsNullOrWhiteSpace(legacyBlueprint.Name) ? Blueprint.DefaultName : legacyBlueprint.Name.Trim();
                     DocumentListing<Blueprint> existingBlueprints = await data.Blueprints.ListAsync(cancellationToken).ConfigureAwait(false);
@@ -354,7 +431,7 @@ public static class DataArchive
                 var ext = Path.GetExtension(parts[0]);
 
                 if (manifest.Settings && string.Equals(stem, CardPictures.Background, StringComparison.OrdinalIgnoreCase) && PictureFiles.IsExtension(ext))
-                    rootBackground = (CardPictures.Background + ext.ToLowerInvariant(), content);
+                    rootBackground = (CardPictures.Background + ext.ToLowerInvariant(), entry);
 
                 continue;
             }
@@ -368,19 +445,27 @@ public static class DataArchive
 
                 if (parts[0] == ChatsFolder)
                 {
-                    if (manifest.Chats && await ImportChatEntryAsync(data, id, content, cancellationToken).ConfigureAwait(false))
+                    if (manifest.Chats
+                        && await TryReadEntryBytesAsync(entry, cancellationToken).ConfigureAwait(false) is byte[] chatBytes
+                        && await ImportChatEntryAsync(data, id, chatBytes, cancellationToken).ConfigureAwait(false))
+                    {
                         chats++;
+                    }
                 }
                 else if (parts[0] == BlueprintsFolder)
                 {
-                    if (manifest.Content && DocumentJson.TryRead<Blueprint>(content) is Blueprint incomingBlueprint)
+                    if (manifest.Content
+                        && await TryReadEntryBytesAsync(entry, cancellationToken).ConfigureAwait(false) is byte[] blueprintBytes
+                        && DocumentJson.TryRead<Blueprint>(blueprintBytes) is Blueprint incomingBlueprint)
                     {
                         var blueprintName = string.IsNullOrWhiteSpace(incomingBlueprint.Name) ? Blueprint.DefaultName : incomingBlueprint.Name.Trim();
                         await data.Blueprints.WriteAsync(id, incomingBlueprint with { Name = blueprintName }, cancellationToken).ConfigureAwait(false);
                         blueprintImported = true;
                     }
                 }
-                else if (manifest.Settings && await ImportPresetEntryAsync(data, parts[0], id, content, cancellationToken).ConfigureAwait(false))
+                else if (manifest.Settings
+                    && await TryReadEntryBytesAsync(entry, cancellationToken).ConfigureAwait(false) is byte[] presetBytes
+                    && await ImportPresetEntryAsync(data, parts[0], id, presetBytes, cancellationToken).ConfigureAwait(false))
                 {
                     presets++;
 
@@ -401,7 +486,7 @@ public static class DataArchive
                     var globalFolder = GalleryPictures.GlobalFolderOf(data);
                     _ = Directory.CreateDirectory(globalFolder);
                     PictureFiles.Delete(globalFolder, id);
-                    await AtomicFile.WriteAsync(Path.Combine(globalFolder, id + ext.ToLowerInvariant()), content, cancellationToken).ConfigureAwait(false);
+                    await WriteEntryAtomicAsync(Path.Combine(globalFolder, id + ext.ToLowerInvariant()), entry, cancellationToken).ConfigureAwait(false);
                     globalImagesImported = true;
                 }
 
@@ -414,33 +499,39 @@ public static class DataArchive
                 var ext = Path.GetExtension(parts[1]);
 
                 if (Slug.IsValidId(id) && PictureFiles.IsExtension(ext))
-                    chatPictures.Add((id, ext.ToLowerInvariant(), content));
+                    chatPictures.Add((id, ext.ToLowerInvariant(), entry));
 
                 continue;
             }
 
             if (parts.Length == 3 && manifest.Content && Slug.IsValidId(parts[1]))
             {
-                (var imported, var kind) = await ImportCardDocumentAsync(data, parts[0], parts[1], parts[2], content, cancellationToken).ConfigureAwait(false);
-
-                if (imported)
+                if (IsCardDocumentFile(parts[0], parts[2]))
                 {
-                    _ = validCards.Add($"{parts[0]}/{parts[1]}");
+                    if (await TryReadEntryBytesAsync(entry, cancellationToken).ConfigureAwait(false) is byte[] cardBytes)
+                    {
+                        (var imported, var kind) = await ImportCardDocumentAsync(data, parts[0], parts[1], parts[2], cardBytes, cancellationToken).ConfigureAwait(false);
 
-                    if (kind == CharactersFolder)
-                        characters++;
-                    else if (kind == PersonasFolder)
-                        personas++;
-                    else if (kind == WorldsFolder)
-                        worlds++;
-                    else if (kind == ProfilesFolder)
-                        profiles++;
-                    else if (kind == BlueprintsFolder)
-                        blueprintImported = true;
+                        if (imported)
+                        {
+                            _ = validCards.Add($"{parts[0]}/{parts[1]}");
+
+                            if (kind == CharactersFolder)
+                                characters++;
+                            else if (kind == PersonasFolder)
+                                personas++;
+                            else if (kind == WorldsFolder)
+                                worlds++;
+                            else if (kind == ProfilesFolder)
+                                profiles++;
+                            else if (kind == BlueprintsFolder)
+                                blueprintImported = true;
+                        }
+                    }
                 }
                 else
                 {
-                    companionFiles.Add((parts[0], parts[1], parts[2], content));
+                    companionFiles.Add((parts[0], parts[1], parts[2], entry));
                 }
 
                 continue;
@@ -455,59 +546,59 @@ public static class DataArchive
                     continue;
 
                 if (parts[0] == CharactersFolder && manifest.Content)
-                    characterImages.Add((parts[1], imageId, ext.ToLowerInvariant(), content));
+                    characterImages.Add((parts[1], imageId, ext.ToLowerInvariant(), entry));
                 else if (parts[0] == BlueprintsFolder && manifest.Content)
-                    blueprintImages.Add((parts[1], imageId, ext.ToLowerInvariant(), content));
+                    blueprintImages.Add((parts[1], imageId, ext.ToLowerInvariant(), entry));
                 else if (parts[0] == ChatsFolder && manifest.Chats)
-                    chatMedia.Add((parts[1], imageId, ext.ToLowerInvariant(), content));
+                    chatMedia.Add((parts[1], imageId, ext.ToLowerInvariant(), entry));
             }
         }
 
-        foreach ((var folder, var id, var fileName, var content) in companionFiles)
+        foreach ((var folder, var id, var fileName, ZipArchiveEntry entry) in companionFiles)
         {
             if (validCards.Contains($"{folder}/{id}") || CardExists(data, folder, id))
-                await ImportCardFileAsync(data, folder, id, fileName, content, cancellationToken).ConfigureAwait(false);
+                await ImportCardFileAsync(data, folder, id, fileName, entry, cancellationToken).ConfigureAwait(false);
         }
 
-        foreach ((var charId, var imageId, var ext, var content) in characterImages)
+        foreach ((var charId, var imageId, var ext, ZipArchiveEntry entry) in characterImages)
         {
             if (validCards.Contains($"{CharactersFolder}/{charId}") || data.Characters.Exists(charId))
             {
                 var charGalleryFolder = GalleryPictures.CharacterFolderOf(data, charId);
                 _ = Directory.CreateDirectory(charGalleryFolder);
                 PictureFiles.Delete(charGalleryFolder, imageId);
-                await AtomicFile.WriteAsync(Path.Combine(charGalleryFolder, imageId + ext), content, cancellationToken).ConfigureAwait(false);
+                await WriteEntryAtomicAsync(Path.Combine(charGalleryFolder, imageId + ext), entry, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        foreach ((var bpId, var imageId, var ext, var content) in blueprintImages)
+        foreach ((var bpId, var imageId, var ext, ZipArchiveEntry entry) in blueprintImages)
         {
             if (validCards.Contains($"{BlueprintsFolder}/{bpId}") || data.Blueprints.Exists(bpId))
             {
                 var bpGalleryFolder = GalleryPictures.BlueprintFolderOf(data, bpId);
                 _ = Directory.CreateDirectory(bpGalleryFolder);
                 PictureFiles.Delete(bpGalleryFolder, imageId);
-                await AtomicFile.WriteAsync(Path.Combine(bpGalleryFolder, imageId + ext), content, cancellationToken).ConfigureAwait(false);
+                await WriteEntryAtomicAsync(Path.Combine(bpGalleryFolder, imageId + ext), entry, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        foreach ((var id, var ext, var content) in chatPictures)
+        foreach ((var id, var ext, ZipArchiveEntry entry) in chatPictures)
         {
             if (data.Chats.Exists(id))
             {
                 ChatPictures.Delete(data, id);
-                await AtomicFile.WriteAsync(Path.Combine(data.Root, ChatsFolder, id + ext), content, cancellationToken).ConfigureAwait(false);
+                await WriteEntryAtomicAsync(Path.Combine(data.Root, ChatsFolder, id + ext), entry, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        foreach ((var chatId, var imageId, var ext, var content) in chatMedia)
+        foreach ((var chatId, var imageId, var ext, ZipArchiveEntry entry) in chatMedia)
         {
             if (data.Chats.Exists(chatId))
             {
                 var mediaFolder = GalleryPictures.ChatFolderOf(data, chatId);
                 _ = Directory.CreateDirectory(mediaFolder);
                 PictureFiles.Delete(mediaFolder, imageId);
-                await AtomicFile.WriteAsync(Path.Combine(mediaFolder, imageId + ext), content, cancellationToken).ConfigureAwait(false);
+                await WriteEntryAtomicAsync(Path.Combine(mediaFolder, imageId + ext), entry, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -543,46 +634,14 @@ public static class DataArchive
         return new DataArchiveImportSummary(settingsApplied, presets, characters, personas, worlds, chats, profiles, blueprintImported);
     }
 
-    private static async Task<Dictionary<string, byte[]>> ReadEntriesAsync(ReadOnlyMemory<byte> archiveBytes, CancellationToken cancellationToken)
+    private static Dictionary<string, ZipArchiveEntry> IndexEntries(ZipArchive archive)
     {
-        Dictionary<string, byte[]> entries = [with(StringComparer.Ordinal)];
+        Dictionary<string, ZipArchiveEntry> entries = [with(StringComparer.Ordinal)];
 
-        try
+        foreach (ZipArchiveEntry entry in archive.Entries)
         {
-            using MemoryStream input = new(archiveBytes.ToArray(), writable: false);
-            using ZipArchive archive = new(input, ZipArchiveMode.Read, leaveOpen: false);
-            long totalBytes = 0;
-
-            foreach (ZipArchiveEntry entry in archive.Entries)
-            {
-                if (NormalizeEntryPath(entry.FullName) is not string path)
-                    continue;
-
-                Stream stream = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
-
-                await using (stream.ConfigureAwait(false))
-                {
-                    using MemoryStream buffer = new();
-                    var chunk = new byte[8192];
-                    int read;
-
-                    while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
-                    {
-                        totalBytes += read;
-
-                        if (totalBytes > MaxExpandedBytes)
-                            return [];
-
-                        await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    }
-
-                    entries[path] = buffer.ToArray();
-                }
-            }
-        }
-        catch (InvalidDataException)
-        {
-            return [];
+            if (NormalizeEntryPath(entry.FullName) is string path)
+                entries[path] = entry;
         }
 
         return entries;
@@ -600,7 +659,7 @@ public static class DataArchive
         return parts.Any(static part => part.Length == 0 || part is "." or "..") ? null : normalized;
     }
 
-    private static Dictionary<string, byte[]> StripCommonRootFolder(Dictionary<string, byte[]> entries)
+    private static Dictionary<string, ZipArchiveEntry> StripCommonRootFolder(Dictionary<string, ZipArchiveEntry> entries)
     {
         if (entries.Count == 0 || entries.Keys.Any(static path => IsKnownRootSegment(path.Split('/')[0])))
             return entries;
@@ -611,12 +670,12 @@ public static class DataArchive
             return entries;
 
         var prefix = firstSegments[0] + "/";
-        Dictionary<string, byte[]> stripped = [with(StringComparer.Ordinal)];
+        Dictionary<string, ZipArchiveEntry> stripped = [with(StringComparer.Ordinal)];
 
-        foreach ((var path, var content) in entries)
+        foreach ((var path, ZipArchiveEntry entry) in entries)
         {
             if (path.StartsWith(prefix, StringComparison.Ordinal) && path.Length > prefix.Length)
-                stripped[path[prefix.Length..]] = content;
+                stripped[path[prefix.Length..]] = entry;
         }
 
         return stripped;
@@ -625,6 +684,40 @@ public static class DataArchive
     private static bool IsKnownRootSegment(string segment)
         => segment is ManifestFile or SettingsFile or LegacyBlueprintFile or BlueprintsFolder or ConnectionsFolder or FormatsFolder or SystemPromptsFolder or PromptsFolder or SamplersFolder or ScenariosFolder or ImagesFolder or CharactersFolder or PersonasFolder or WorldsFolder or ProfilesFolder or ChatsFolder
             || (string.Equals(Path.GetFileNameWithoutExtension(segment), CardPictures.Background, StringComparison.OrdinalIgnoreCase) && PictureFiles.IsExtension(Path.GetExtension(segment)));
+
+    private static async Task<byte[]?> TryReadEntryBytesAsync(ZipArchiveEntry entry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            Stream stream = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+            await using (stream.ConfigureAwait(false))
+            {
+                using MemoryStream buffer = new();
+                await stream.CopyToAsync(buffer, StreamBufferSize, cancellationToken).ConfigureAwait(false);
+                return buffer.ToArray();
+            }
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task WriteEntryAtomicAsync(string targetPath, ZipArchiveEntry entry, CancellationToken cancellationToken)
+    {
+        Stream stream = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        await using (stream.ConfigureAwait(false))
+            await AtomicFile.WriteAsync(targetPath, stream, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool IsCardDocumentFile(string folder, string fileName)
+        => (folder == CharactersFolder && string.Equals(fileName, "character.json", StringComparison.OrdinalIgnoreCase))
+            || (folder == PersonasFolder && string.Equals(fileName, "persona.json", StringComparison.OrdinalIgnoreCase))
+            || (folder == WorldsFolder && string.Equals(fileName, "world.json", StringComparison.OrdinalIgnoreCase))
+            || (folder == ProfilesFolder && string.Equals(fileName, "profile.json", StringComparison.OrdinalIgnoreCase))
+            || (folder == BlueprintsFolder && string.Equals(fileName, "blueprint.json", StringComparison.OrdinalIgnoreCase));
 
     private static async Task<string?> FindDefaultConnectionPlaceholderAsync(DataFolder data, CancellationToken cancellationToken)
     {
@@ -706,7 +799,7 @@ public static class DataArchive
             _ => false
         };
 
-    private static async Task ImportCardFileAsync(DataFolder data, string folder, string id, string fileName, byte[] content, CancellationToken cancellationToken)
+    private static async Task ImportCardFileAsync(DataFolder data, string folder, string id, string fileName, ZipArchiveEntry entry, CancellationToken cancellationToken)
     {
         var cardFolder = folder switch
         {
@@ -728,25 +821,25 @@ public static class DataArchive
         {
             PictureFiles.Delete(cardFolder, CardPictures.Avatar);
             PictureFiles.Delete(cardFolder, CardPictures.AvatarThumbnail);
-            await AtomicFile.WriteAsync(Path.Combine(cardFolder, CardPictures.Avatar + ext), content, cancellationToken).ConfigureAwait(false);
+            await WriteEntryAtomicAsync(Path.Combine(cardFolder, CardPictures.Avatar + ext), entry, cancellationToken).ConfigureAwait(false);
         }
         else if (string.Equals(stem, CardPictures.Background, StringComparison.OrdinalIgnoreCase))
         {
             PictureFiles.Delete(cardFolder, CardPictures.Background);
-            await AtomicFile.WriteAsync(Path.Combine(cardFolder, CardPictures.Background + ext), content, cancellationToken).ConfigureAwait(false);
+            await WriteEntryAtomicAsync(Path.Combine(cardFolder, CardPictures.Background + ext), entry, cancellationToken).ConfigureAwait(false);
         }
         else if (string.Equals(fileName, CardImport.SourcePng, StringComparison.OrdinalIgnoreCase) || string.Equals(fileName, CardImport.SourceJson, StringComparison.OrdinalIgnoreCase))
         {
-            await AtomicFile.WriteAsync(Path.Combine(cardFolder, fileName.ToLowerInvariant()), content, cancellationToken).ConfigureAwait(false);
+            await WriteEntryAtomicAsync(Path.Combine(cardFolder, fileName.ToLowerInvariant()), entry, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private static async Task<bool> ApplySettingsAsync(DataFolder data, ArchiveManifest manifest, AppSettings? incoming, (string FileName, byte[] Content)? background, string? replacedConnectionId, string? fallbackConnectionId, CancellationToken cancellationToken)
+    private static async Task<bool> ApplySettingsAsync(DataFolder data, ArchiveManifest manifest, AppSettings? incoming, (string FileName, ZipArchiveEntry Entry)? background, string? replacedConnectionId, string? fallbackConnectionId, CancellationToken cancellationToken)
     {
-        if (background is (var fileName, var bytes))
+        if (background is (var fileName, ZipArchiveEntry entry))
         {
             PictureFiles.Delete(data.Root, CardPictures.Background);
-            await AtomicFile.WriteAsync(Path.Combine(data.Root, fileName), bytes, cancellationToken).ConfigureAwait(false);
+            await WriteEntryAtomicAsync(Path.Combine(data.Root, fileName), entry, cancellationToken).ConfigureAwait(false);
         }
 
         if (incoming is null)
@@ -763,25 +856,22 @@ public static class DataArchive
         }
 
         AppSettings current = await data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
+        AppSettings normalizedIncoming = incoming.NormalizeTags();
         var currentConnection = current.Connection == replacedConnectionId ? fallbackConnectionId : current.Connection;
         var mergeTagStyles = manifest.Settings || manifest.Content;
-        IReadOnlyList<TagStyle> tags = mergeTagStyles ? MergeTags(current.Tags, incoming.Tags) : current.Tags;
-        IReadOnlyList<TagStyle> personaTags = mergeTagStyles ? MergeTags(current.PersonaTags, incoming.PersonaTags) : current.PersonaTags;
-        IReadOnlyList<TagStyle> worldTags = mergeTagStyles ? MergeTags(current.WorldTags, incoming.WorldTags) : current.WorldTags;
+        IReadOnlyList<TagStyle> tags = mergeTagStyles ? TagCatalog.MergeStyles(current.Tags, normalizedIncoming.Tags, preferIncomingColor: true) : current.Tags;
 
         if (manifest.Settings)
         {
-            AppSettings updated = incoming with
+            AppSettings updated = normalizedIncoming with
             {
                 Format = Document.CurrentFormat,
-                Connection = incoming.Connection ?? currentConnection,
-                Persona = incoming.Persona ?? current.Persona,
-                LastChat = incoming.LastChat ?? current.LastChat,
+                Connection = normalizedIncoming.Connection ?? currentConnection,
+                Persona = normalizedIncoming.Persona ?? current.Persona,
+                LastChat = normalizedIncoming.LastChat ?? current.LastChat,
                 PinHash = current.PinHash,
                 Tags = tags,
-                PersonaTags = personaTags,
-                WorldTags = worldTags,
-                ImageTags = MergeGlobalImageTags(data, current.ImageTags, incoming.ImageTags)
+                ImageTags = MergeGlobalImageTags(data, current.ImageTags, normalizedIncoming.ImageTags)
             };
 
             await data.WriteSettingsAsync(updated, cancellationToken).ConfigureAwait(false);
@@ -790,39 +880,13 @@ public static class DataArchive
 
         AppSettings merged = current with
         {
-            Persona = manifest.Content ? current.Persona ?? incoming.Persona : current.Persona,
-            LastChat = manifest.Chats ? incoming.LastChat ?? current.LastChat : current.LastChat,
-            Tags = tags,
-            PersonaTags = personaTags,
-            WorldTags = worldTags
+            Persona = manifest.Content ? current.Persona ?? normalizedIncoming.Persona : current.Persona,
+            LastChat = manifest.Chats ? normalizedIncoming.LastChat ?? current.LastChat : current.LastChat,
+            Tags = tags
         };
 
         await data.WriteSettingsAsync(merged, cancellationToken).ConfigureAwait(false);
         return false;
-    }
-
-    private static IReadOnlyList<TagStyle> MergeTags(IReadOnlyList<TagStyle> current, IReadOnlyList<TagStyle> incoming)
-    {
-        Dictionary<string, TagStyle> merged = [with(StringComparer.OrdinalIgnoreCase)];
-
-        foreach (TagStyle tag in current)
-        {
-            if (!string.IsNullOrWhiteSpace(tag.Name))
-                merged[tag.Name] = tag;
-        }
-
-        foreach (TagStyle tag in incoming)
-        {
-            if (string.IsNullOrWhiteSpace(tag.Name))
-                continue;
-
-            if (merged.TryGetValue(tag.Name, out TagStyle? existing))
-                merged[tag.Name] = new TagStyle(existing.Name, tag.Color ?? existing.Color);
-            else
-                merged[tag.Name] = tag;
-        }
-
-        return [.. merged.Values];
     }
 
     private static IReadOnlyDictionary<string, string> MergeGlobalImageTags(DataFolder data, IReadOnlyDictionary<string, string> current, IReadOnlyDictionary<string, string> incoming)

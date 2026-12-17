@@ -192,7 +192,7 @@ public sealed class DataFolder : IDisposable
 
         try
         {
-            settings = DocumentJson.Read<AppSettings>(content, path);
+            settings = DocumentJson.Read<AppSettings>(content, path).NormalizeTags();
         }
         catch (DocumentFormatException)
         {
@@ -224,7 +224,8 @@ public sealed class DataFolder : IDisposable
         try
         {
             _ = Interlocked.Increment(ref _settingsGeneration);
-            await AtomicFile.WriteAsync(Path.Combine(Root, SettingsFile), JsonSerializer.SerializeToUtf8Bytes(settings with { Format = Document.CurrentFormat }, DocumentJson.Options), cancellationToken).ConfigureAwait(false);
+            AppSettings normalized = settings.NormalizeTags() with { Format = Document.CurrentFormat };
+            await AtomicFile.WriteAsync(Path.Combine(Root, SettingsFile), JsonSerializer.SerializeToUtf8Bytes(normalized, DocumentJson.Options), cancellationToken).ConfigureAwait(false);
 
             lock (_settingsCacheLock)
             {
@@ -372,6 +373,20 @@ public sealed class DataFolder : IDisposable
         if (defaultBlueprintId is not null && oldBpToNewBp.TryGetValue(defaultBlueprintId, out var remappedDefault))
             defaultBlueprintId = remappedDefault;
 
+        DocumentListing<Blueprint> allBlueprints = await Blueprints.ListAsync(cancellationToken).ConfigureAwait(false);
+        Dictionary<string, Blueprint> migratedBlueprints = [with(allBlueprints.Items.Count, StringComparer.Ordinal)];
+
+        for (var i = 0; i < allBlueprints.Items.Count; i++)
+        {
+            StoredDocument<Blueprint> stored = allBlueprints.Items[i];
+            (Blueprint migratedBp, var bpChanged) = BlueprintEngine.MigrateLegacyKeys(stored.Document);
+
+            if (bpChanged)
+                await Blueprints.WriteAsync(stored.Id, migratedBp, cancellationToken).ConfigureAwait(false);
+
+            migratedBlueprints[stored.Id] = migratedBp;
+        }
+
         DocumentListing<CharacterProfile> profiles = await Profiles.ListAsync(cancellationToken).ConfigureAwait(false);
 
         for (var i = 0; i < profiles.Items.Count; i++)
@@ -383,9 +398,11 @@ public sealed class DataFolder : IDisposable
                 : string.IsNullOrWhiteSpace(currentBp)
                     ? defaultBlueprintId
                     : currentBp;
+            Blueprint? linkedBlueprint = nextBp is not null && migratedBlueprints.TryGetValue(nextBp, out Blueprint? foundBp) ? foundBp : null;
+            (IReadOnlyDictionary<string, BlueprintSelection> nextValues, var valuesChanged) = BlueprintEngine.MigrateProfileSelections(linkedBlueprint, stored.Document.Values);
 
-            if (!string.Equals(currentBp, nextBp, StringComparison.Ordinal))
-                await Profiles.WriteAsync(stored.Id, stored.Document with { Blueprint = nextBp }, cancellationToken).ConfigureAwait(false);
+            if (!string.Equals(currentBp, nextBp, StringComparison.Ordinal) || valuesChanged)
+                await Profiles.WriteAsync(stored.Id, stored.Document with { Blueprint = nextBp, Values = nextValues }, cancellationToken).ConfigureAwait(false);
         }
 
         await MigrateLegacyChatsAsync(defaultBlueprintId, oldBpToNewBp, venueCharToBp, cancellationToken).ConfigureAwait(false);
@@ -440,7 +457,6 @@ public sealed class DataFolder : IDisposable
             AuthorsNote = !string.IsNullOrWhiteSpace(venue.AuthorsNote) ? venue.AuthorsNote : schema.AuthorsNote,
             ExampleMessages = !string.IsNullOrWhiteSpace(venue.ExampleMessages) ? venue.ExampleMessages : schema.ExampleMessages,
             FirstMessages = venue.FirstMessages.Count > 0 ? venue.FirstMessages : schema.FirstMessages,
-            PostHistoryInstructions = !string.IsNullOrWhiteSpace(venue.PostHistoryInstructions) ? venue.PostHistoryInstructions : schema.PostHistoryInstructions,
             ImageTags = venue.ImageTags.Count > 0 ? venue.ImageTags : schema.ImageTags
         };
 

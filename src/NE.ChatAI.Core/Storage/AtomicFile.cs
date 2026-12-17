@@ -70,6 +70,38 @@ public static class AtomicFile
         }
     }
 
+    /// <summary>Streams <paramref name="content"/> atomically to <paramref name="path"/> via a temporary sibling file.</summary>
+    public static async Task WriteAsync(string path, Stream content, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ArgumentNullException.ThrowIfNull(content);
+
+        var directory = Path.GetDirectoryName(path);
+
+        if (!string.IsNullOrEmpty(directory))
+            _ = Directory.CreateDirectory(directory);
+
+        var temporary = $"{path}.{Guid.NewGuid():N}{TemporaryExtension}";
+
+        try
+        {
+            FileStream stream = new(temporary, FileMode.Create, FileAccess.Write, FileShare.None, MaxWriteBufferSize, FileOptions.Asynchronous | FileOptions.WriteThrough);
+
+            await using (stream.ConfigureAwait(false))
+            {
+                await content.CopyToAsync(stream, MaxWriteBufferSize, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch
+        {
+            TryDelete(temporary);
+            throw;
+        }
+    }
+
     /// <summary>Copies <paramref name="sourcePath"/> to <paramref name="targetPath"/> atomically via a temporary sibling file.</summary>
     public static void Copy(string sourcePath, string targetPath)
     {

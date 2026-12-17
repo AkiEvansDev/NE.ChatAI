@@ -269,19 +269,19 @@ internal sealed partial class SchemaController : ShellController
                 : UICommandResult.Ok([new NavigateEffect(AppRoutes.BlueprintOf(blueprintId))]);
         }
 
-        (TagScope scope, var id) = nodeId switch
+        (CardKind kind, var id) = nodeId switch
         {
-            _ when nodeId.StartsWith(CharacterNodePrefix, StringComparison.Ordinal) => (TagScope.Character, nodeId[CharacterNodePrefix.Length..]),
-            _ when nodeId.StartsWith(PersonaNodePrefix, StringComparison.Ordinal) => (TagScope.Persona, nodeId[PersonaNodePrefix.Length..]),
-            _ when nodeId.StartsWith(WorldNodePrefix, StringComparison.Ordinal) => (TagScope.World, nodeId[WorldNodePrefix.Length..]),
-            _ when nodeId.StartsWith(ProfileNodePrefix, StringComparison.Ordinal) => (TagScope.Profile, nodeId[ProfileNodePrefix.Length..]),
+            _ when nodeId.StartsWith(CharacterNodePrefix, StringComparison.Ordinal) => (CardKind.Character, nodeId[CharacterNodePrefix.Length..]),
+            _ when nodeId.StartsWith(PersonaNodePrefix, StringComparison.Ordinal) => (CardKind.Persona, nodeId[PersonaNodePrefix.Length..]),
+            _ when nodeId.StartsWith(WorldNodePrefix, StringComparison.Ordinal) => (CardKind.World, nodeId[WorldNodePrefix.Length..]),
+            _ when nodeId.StartsWith(ProfileNodePrefix, StringComparison.Ordinal) => (CardKind.Profile, nodeId[ProfileNodePrefix.Length..]),
             _ => default
         };
 
         if (string.IsNullOrEmpty(id))
             return UICommandResult.Ok([]);
 
-        return await OpenCardEditorAsync(scope, id, cancellationToken).ConfigureAwait(false) is string dialogKey
+        return await OpenCardEditorAsync(kind, id, cancellationToken).ConfigureAwait(false) is string dialogKey
             ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
             : UICommandResult.Ok([]);
     }

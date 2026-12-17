@@ -102,7 +102,6 @@ internal static class ChatsPanel
         => new ItemsViewComponent(id)
             .SetVerticalScroll(UIScrollMode.Disabled)
             .SetRowHoverable(true)
-            .SetRowBleed(true)
             .BindItems(rows)
             .FilterBy<CardRow>(SearchId, IInputComponent.ValueProperty, static x => x.Name)
             .FilterBy<CardRow>(TagFilterId, MultiSelectComponent.ValueProperty, static x => x.Tags, UIComparisonOperator.In)
@@ -174,7 +173,6 @@ internal static class ChatsPanel
             new ItemsViewComponent("chatai-chat-list")
                 .SetVerticalScroll(UIScrollMode.Disabled)
                 .SetRowHoverable(true)
-                .SetRowBleed(true)
                 .BindItems<ShellController>(static x => x.ChatEntries)
                 .FilterBy<ChatRow>(ChatSearchId, IInputComponent.ValueProperty, static x => x.Title)
                 .SetSpacing(4)
@@ -258,6 +256,7 @@ internal static class ChatsPanel
             WorldView.CreateDialog(),
             ProfileView.CreateDialog(),
             ProfileView.CreateStartDialog(),
+            ProfileView.CreatePreviewDialog(),
             UIDialogs.Form(
                 ShellController.GalleryTagDialogKey,
                 "chatai.gallery.tag.title",

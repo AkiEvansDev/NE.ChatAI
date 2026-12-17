@@ -141,7 +141,7 @@ internal abstract partial class ShellController
     public const string InheritedPersona = "default";
 
     private string? _creatingCardList;
-    private TagScope _editingCardScope;
+    private CardKind _editingCardKind;
     private string? _editingCardId;
     private string? _editingCardPersona;
     private string? _editingCardWorld;
@@ -205,9 +205,6 @@ internal abstract partial class ShellController
     [RecursiveMember]
     public partial string CharacterExampleMessages { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string CharacterPostHistoryInstructions { get; set; } = string.Empty;
-
     /// <summary>The character's author's note, added to the global one and the chat's.</summary>
     [RecursiveMember]
     public partial string CharacterAuthorsNote { get; set; } = string.Empty;
@@ -268,20 +265,20 @@ internal abstract partial class ShellController
         var typed = NewCardName.Trim();
         _creatingCardList = null;
 
-        TagScope scope = PanelScopeOf(list);
+        CardKind kind = PanelCardKindOf(list);
         string cardId;
 
-        if (scope == TagScope.World)
+        if (kind == CardKind.World)
         {
             var name = typed.Length > 0 ? typed : Context.Translate("chatai.world.new-name") ?? string.Empty;
             cardId = await Data.Worlds.CreateAsync(new World { Name = name }, cancellationToken).ConfigureAwait(false);
         }
-        else if (scope == TagScope.Persona)
+        else if (kind == CardKind.Persona)
         {
             var name = typed.Length > 0 ? typed : Context.Translate("chatai.persona.new-name") ?? string.Empty;
             cardId = await Data.Personas.CreateAsync(new Persona { Name = name }, cancellationToken).ConfigureAwait(false);
         }
-        else if (scope == TagScope.Profile)
+        else if (kind == CardKind.Profile)
         {
             (var blueprintId, Blueprint? blueprint) = await BlueprintEngine.ResolveBlueprintAsync(Data, preferredId: null, cancellationToken).ConfigureAwait(false);
             Dictionary<string, BlueprintSelection> initial = BlueprintEngine.CreateDefaultSelections(blueprint);
@@ -298,19 +295,19 @@ internal abstract partial class ShellController
         await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
         await OnCardChangedAsync(cancellationToken).ConfigureAwait(false);
 
-        if (await OpenCardEditorAsync(scope, cardId, cancellationToken).ConfigureAwait(false) is not string dialogKey)
+        if (await OpenCardEditorAsync(kind, cardId, cancellationToken).ConfigureAwait(false) is not string dialogKey)
             return UICommandResult.Ok([new CloseDialogEffect(CreateCardDialogKey)]);
 
         return UICommandResult.Ok([new CloseDialogEffect(CreateCardDialogKey), new OpenDialogEffect(dialogKey)]);
     }
 
-    protected static TagScope PanelScopeOf(string list)
+    protected static CardKind PanelCardKindOf(string list)
         => list switch
         {
-            PersonasList => TagScope.Persona,
-            WorldsList => TagScope.World,
-            ProfilesList => TagScope.Profile,
-            _ => TagScope.Character
+            PersonasList => CardKind.Persona,
+            WorldsList => CardKind.World,
+            ProfilesList => CardKind.Profile,
+            _ => CardKind.Character
         };
 
     /// <summary>Lets the open page refresh its state when a card or its pictures change.</summary>
@@ -318,7 +315,7 @@ internal abstract partial class ShellController
         => Task.CompletedTask;
 
     /// <summary>Loads <paramref name="cardId"/> into the shell's card-editor state and returns its dialog key, or <c>null</c> when absent.</summary>
-    protected async Task<string?> OpenCardEditorAsync(TagScope scope, string cardId, CancellationToken cancellationToken)
+    protected async Task<string?> OpenCardEditorAsync(CardKind kind, string cardId, CancellationToken cancellationToken)
     {
         if (!Slug.IsValidId(cardId))
             return null;
@@ -326,9 +323,9 @@ internal abstract partial class ShellController
         Card? baseCard;
         string? avatar;
 
-        switch (scope)
+        switch (kind)
         {
-            case TagScope.Persona:
+            case CardKind.Persona:
                 if (await Data.Personas.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not Persona persona)
                     return null;
 
@@ -337,7 +334,7 @@ internal abstract partial class ShellController
                 PersonaIsDefault = cardId == DefaultPersonaId;
                 break;
 
-            case TagScope.World:
+            case CardKind.World:
                 if (await Data.Worlds.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not World world)
                     return null;
 
@@ -346,7 +343,7 @@ internal abstract partial class ShellController
                 ShowWorldCard(world);
                 break;
 
-            case TagScope.Profile:
+            case CardKind.Profile:
                 if (await Data.Profiles.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not CharacterProfile loadedProfile)
                     return null;
 
@@ -357,7 +354,7 @@ internal abstract partial class ShellController
                 ShowCardPersonas(loadedProfile.Persona);
                 break;
 
-            case TagScope.Character:
+            case CardKind.Character:
             default:
                 if (await Data.Characters.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not Character character)
                     return null;
@@ -369,11 +366,11 @@ internal abstract partial class ShellController
                 break;
         }
 
-        _editingCardScope = scope;
+        _editingCardKind = kind;
         _editingCardId = cardId;
-        if (scope is not (TagScope.Character or TagScope.Profile))
+        if (kind is not (CardKind.Character or CardKind.Profile))
             _editingCardPersona = null;
-        if (scope != TagScope.Profile)
+        if (kind != CardKind.Profile)
             _editingCardBlueprint = null;
         _editingCardWorld = baseCard.World;
         CardName = baseCard.Name;
@@ -381,15 +378,16 @@ internal abstract partial class ShellController
         CardTags = baseCard.Tags;
         CardDescription = baseCard.Description.TrimEnd('\r', '\n');
         ShowCardWorlds(baseCard.World);
-        if (scope == TagScope.Profile)
+        if (kind == CardKind.Profile)
             ShowCardBlueprints(_editingCardBlueprint, includeNone: false);
-        RefreshCardTokens();
-        await ShowTagsAsync(cancellationToken).ConfigureAwait(false);
 
         if (baseCard is CharacterProfile profileCard)
             ShowProfileCard(profileCard);
 
-        return DialogKeyOf(scope);
+        RefreshCardTokens();
+        await ShowTagsAsync(cancellationToken).ConfigureAwait(false);
+
+        return DialogKeyOf(kind);
     }
 
     private void ShowWorldCard(World card)
@@ -434,7 +432,6 @@ internal abstract partial class ShellController
         }
 
         CharacterExampleMessages = card.ExampleMessages.TrimEnd('\r', '\n');
-        CharacterPostHistoryInstructions = card.PostHistoryInstructions?.TrimEnd('\r', '\n') ?? string.Empty;
         CharacterAuthorsNote = card.AuthorsNote?.TrimEnd('\r', '\n') ?? string.Empty;
         CharacterBackground.Show(Pictures.CharacterBackgroundOf(cardId));
         ShowCardPersonas(card.Persona);
@@ -527,19 +524,18 @@ internal abstract partial class ShellController
 
     private void RefreshCardTokens()
     {
-        var tokens = _editingCardScope switch
+        var tokens = _editingCardKind switch
         {
-            TagScope.Persona => ApproximateTokenCounter.Estimate(CardDescription),
-            TagScope.World => ApproximateTokenCounter.Estimate(CardDescription)
+            CardKind.Persona => ApproximateTokenCounter.Estimate(CardDescription),
+            CardKind.World => ApproximateTokenCounter.Estimate(CardDescription)
                 + WorldArticles
                     .Where(static article => article.Enabled)
                     .Sum(static article => ApproximateTokenCounter.Estimate(article.Text)),
-            TagScope.Profile => ApproximateTokenCounter.Estimate(ProfilePreview),
+            CardKind.Profile => ApproximateTokenCounter.Estimate(ProfilePreview),
             _ => ApproximateTokenCounter.Estimate(CardDescription)
                 + ApproximateTokenCounter.Estimate(CharacterPersonality)
                 + ApproximateTokenCounter.Estimate(CharacterScenario)
                 + ApproximateTokenCounter.Estimate(CharacterExampleMessages)
-                + ApproximateTokenCounter.Estimate(CharacterPostHistoryInstructions)
                 + ApproximateTokenCounter.Estimate(CharacterAuthorsNote)
                 + (CharacterGreetings.Count > 0 ? ApproximateTokenCounter.Estimate(CharacterGreetings[0].Text) : 0)
         };
@@ -547,32 +543,32 @@ internal abstract partial class ShellController
         CardTokens = UIPhrase.Of("chatai.card.tokens", ("tokens", tokens));
     }
 
-    private static string DialogKeyOf(TagScope scope)
-        => scope switch
+    private static string DialogKeyOf(CardKind kind)
+        => kind switch
         {
-            TagScope.Persona => PersonaDialogKey,
-            TagScope.World => WorldDialogKey,
-            TagScope.Profile => ProfileDialogKey,
+            CardKind.Persona => PersonaDialogKey,
+            CardKind.World => WorldDialogKey,
+            CardKind.Profile => ProfileDialogKey,
             _ => CharacterDialogKey
         };
 
     /// <summary>A persona picked in the panel: opens its editor dialog.</summary>
     [UICommand]
     public async Task<UICommandResult> OpenPersonaAsync(string personaId, CancellationToken cancellationToken)
-        => await OpenCardEditorAsync(TagScope.Persona, personaId, cancellationToken).ConfigureAwait(false) is string dialogKey
+        => await OpenCardEditorAsync(CardKind.Persona, personaId, cancellationToken).ConfigureAwait(false) is string dialogKey
             ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
             : UICommandResult.Ok();
 
     /// <summary>A world picked in the panel: opens its editor dialog.</summary>
     [UICommand]
     public async Task<UICommandResult> OpenWorldAsync(string worldId, CancellationToken cancellationToken)
-        => await OpenCardEditorAsync(TagScope.World, worldId, cancellationToken).ConfigureAwait(false) is string dialogKey
+        => await OpenCardEditorAsync(CardKind.World, worldId, cancellationToken).ConfigureAwait(false) is string dialogKey
             ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
             : UICommandResult.Ok();
 
     [UICommand]
     public async Task<UICommandResult> EditPanelCardAsync(string cardId, CancellationToken cancellationToken)
-        => await OpenCardEditorAsync(PanelScopeOf(PanelList), cardId, cancellationToken).ConfigureAwait(false) is string dialogKey
+        => await OpenCardEditorAsync(PanelCardKindOf(PanelList), cardId, cancellationToken).ConfigureAwait(false) is string dialogKey
             ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
             : UICommandResult.Ok();
 
@@ -580,10 +576,10 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task<UICommandResult> EditCharacterAsync(CancellationToken cancellationToken)
     {
-        if (_panelProfileId is string profileId && await OpenCardEditorAsync(TagScope.Profile, profileId, cancellationToken).ConfigureAwait(false) is string profileDialog)
+        if (_panelProfileId is string profileId && await OpenCardEditorAsync(CardKind.Profile, profileId, cancellationToken).ConfigureAwait(false) is string profileDialog)
             return UICommandResult.Ok([new OpenDialogEffect(profileDialog)]);
 
-        return _panelCharacterId is string characterId && await OpenCardEditorAsync(TagScope.Character, characterId, cancellationToken).ConfigureAwait(false) is string dialogKey
+        return _panelCharacterId is string characterId && await OpenCardEditorAsync(CardKind.Character, characterId, cancellationToken).ConfigureAwait(false) is string dialogKey
             ? UICommandResult.Ok([new OpenDialogEffect(dialogKey)])
             : UICommandResult.Ok();
     }
@@ -603,9 +599,9 @@ internal abstract partial class ShellController
         var needsFullReload = false;
         _editingCardWorld = CardWorldId == NoWorld ? null : CardWorldId;
 
-        switch (_editingCardScope)
+        switch (_editingCardKind)
         {
-            case TagScope.Persona:
+            case CardKind.Persona:
                 if (await Data.Personas.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not Persona persona)
                     return;
 
@@ -631,7 +627,7 @@ internal abstract partial class ShellController
 
                 break;
 
-            case TagScope.World:
+            case CardKind.World:
                 if (await Data.Worlds.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not World world)
                     return;
 
@@ -657,7 +653,7 @@ internal abstract partial class ShellController
                 RefreshWorldArticles();
                 break;
 
-            case TagScope.Profile:
+            case CardKind.Profile:
                 if (await Data.Profiles.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not CharacterProfile profile)
                     return;
 
@@ -667,7 +663,7 @@ internal abstract partial class ShellController
                 var profileName = ResolveEditableCardName(name, profile.Name, allowRename: !Activity.IsProfileGenerating(cardId) && (!IsGenerating || cardId != ActiveProfileId));
                 Dictionary<string, BlueprintSelection> profileValues = CloneSelections(_profileSelections);
                 RebuildProfileFields(profileName);
-                CharacterProfile updatedProfile = profile with { Name = profileName, Blueprint = _editingCardBlueprint, Persona = _editingCardPersona, World = _editingCardWorld, Description = ProfilePreview, Values = profileValues };
+                CharacterProfile updatedProfile = profile with { Name = profileName, Blueprint = _editingCardBlueprint, Persona = _editingCardPersona, World = _editingCardWorld, Description = _compiledProfileSheet, Values = profileValues };
                 var newProfileId = await DocumentRenames.SaveProfileAsync(Data, cardId, updatedProfile, cancellationToken).ConfigureAwait(false);
 
                 if (!string.Equals(newProfileId, cardId, StringComparison.Ordinal))
@@ -695,7 +691,7 @@ internal abstract partial class ShellController
 
                 break;
 
-            case TagScope.Character:
+            case CardKind.Character:
             default:
                 if (await Data.Characters.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is not Character character)
                     return;
@@ -792,7 +788,6 @@ internal abstract partial class ShellController
                     .Select(static greeting => greeting.Text.TrimEnd('\r', '\n'))
             ],
             ExampleMessages = CharacterExampleMessages.TrimEnd('\r', '\n'),
-            PostHistoryInstructions = string.IsNullOrWhiteSpace(CharacterPostHistoryInstructions) ? null : CharacterPostHistoryInstructions.TrimEnd('\r', '\n'),
             AuthorsNote = string.IsNullOrWhiteSpace(CharacterAuthorsNote) ? null : CharacterAuthorsNote.TrimEnd('\r', '\n')
         };
     }
@@ -809,27 +804,27 @@ internal abstract partial class ShellController
         var panelVersionBefore = Data.PanelVersion;
         string? listAvatar;
 
-        switch (_editingCardScope)
+        switch (_editingCardKind)
         {
-            case TagScope.Persona:
+            case CardKind.Persona:
                 await CardPictures.WriteAsync(Data.Personas, id, CardPictures.Avatar, content, contentType, cancellationToken).ConfigureAwait(false);
                 CardAvatar.Show(Pictures.PersonaAvatarOf(id));
                 listAvatar = Pictures.PersonaThumbnailOf(id);
                 break;
 
-            case TagScope.World:
+            case CardKind.World:
                 await CardPictures.WriteAsync(Data.Worlds, id, CardPictures.Avatar, content, contentType, cancellationToken).ConfigureAwait(false);
                 CardAvatar.Show(Pictures.WorldAvatarOf(id));
                 listAvatar = Pictures.WorldThumbnailOf(id);
                 break;
 
-            case TagScope.Profile:
+            case CardKind.Profile:
                 await CardPictures.WriteAsync(Data.Profiles, id, CardPictures.Avatar, content, contentType, cancellationToken).ConfigureAwait(false);
                 CardAvatar.Show(Pictures.ProfileAvatarOf(id));
                 listAvatar = Pictures.ProfileThumbnailOf(id);
                 break;
 
-            case TagScope.Character:
+            case CardKind.Character:
             default:
                 await CardPictures.WriteAsync(Data.Characters, id, CardPictures.Avatar, content, contentType, cancellationToken).ConfigureAwait(false);
                 CardAvatar.Show(Pictures.CharacterAvatarOf(id));
@@ -837,7 +832,7 @@ internal abstract partial class ShellController
                 break;
         }
 
-        PatchCardRowAvatar(_editingCardScope, id, listAvatar);
+        PatchCardRowAvatar(_editingCardKind, id, listAvatar);
         AdvanceLoadedPanelVersion(panelVersionBefore);
         await OnCardChangedAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -848,7 +843,7 @@ internal abstract partial class ShellController
     {
         using IDisposable originScope = TrackWriteOrigin();
 
-        if (_editingCardId is not string id || _editingCardScope != TagScope.Character || await TakePictureAsync(CharacterBackground, cancellationToken).ConfigureAwait(false) is not var (content, contentType))
+        if (_editingCardId is not string id || _editingCardKind != CardKind.Character || await TakePictureAsync(CharacterBackground, cancellationToken).ConfigureAwait(false) is not var (content, contentType))
             return;
 
         var panelVersionBefore = Data.PanelVersion;
@@ -864,7 +859,7 @@ internal abstract partial class ShellController
     {
         using IDisposable originScope = TrackWriteOrigin();
 
-        if (_editingCardId is not string id || _editingCardScope != TagScope.Character)
+        if (_editingCardId is not string id || _editingCardKind != CardKind.Character)
             return;
 
         var panelVersionBefore = Data.PanelVersion;
@@ -882,7 +877,7 @@ internal abstract partial class ShellController
         var selectionId = CharacterGallerySelectionId;
         CharacterGallerySelectionId = null;
 
-        if (_editingCardId is not string id || _editingCardScope != TagScope.Character)
+        if (_editingCardId is not string id || _editingCardKind != CardKind.Character)
             return;
 
         List<(string FileName, byte[] Content, string? ContentType)> uploaded = await ReadUploadedPicturesAsync(selectionId, cancellationToken).ConfigureAwait(false);
@@ -909,7 +904,7 @@ internal abstract partial class ShellController
     {
         using IDisposable originScope = TrackWriteOrigin();
 
-        if (_editingCardId is not string id || _editingCardScope != TagScope.Character || !CharacterGallery.TryGet(imageId, out GalleryItem? item))
+        if (_editingCardId is not string id || _editingCardKind != CardKind.Character || !CharacterGallery.TryGet(imageId, out GalleryItem? item))
             return;
 
         List<(string FileName, byte[] Content, string? ContentType)> uploaded = await ReadUploadedPicturesAsync(item.TakeReplaceUpload(), cancellationToken).ConfigureAwait(false);
@@ -928,7 +923,7 @@ internal abstract partial class ShellController
     [UICommand]
     public async Task<UICommandResult> CharacterGalleryActionAsync(string action, string imageId, CancellationToken cancellationToken)
     {
-        if (_editingCardId is not string id || _editingCardScope != TagScope.Character)
+        if (_editingCardId is not string id || _editingCardKind != CardKind.Character)
             return UICommandResult.Ok();
 
         if (action == GalleryTagAction && CharacterGallery.TryGet(imageId, out GalleryItem? item))
@@ -1009,7 +1004,7 @@ internal abstract partial class ShellController
             return UICommandResult.Ok([new CloseDialogEffect(GalleryTagDialogKey)]);
         }
 
-        if (_editingCardId is not string cardId || _editingCardScope != TagScope.Character)
+        if (_editingCardId is not string cardId || _editingCardKind != CardKind.Character)
             return UICommandResult.Ok([new CloseDialogEffect(GalleryTagDialogKey)]);
 
         GalleryTagResult charResult = await GalleryPictures.SetCharacterTagAsync(Data, cardId, imageId, GalleryTagInput, cancellationToken).ConfigureAwait(false);
@@ -1063,7 +1058,7 @@ internal abstract partial class ShellController
     {
         using IDisposable originScope = TrackWriteOrigin();
 
-        if (_editingCardId is not string id || _editingCardScope != TagScope.Persona)
+        if (_editingCardId is not string id || _editingCardKind != CardKind.Persona)
             return;
 
         AppSettings settings = await Data.ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
@@ -1111,9 +1106,9 @@ internal abstract partial class ShellController
         var copyFormat = Context.Translate("chatai.settings.copy-name") ?? "{name} (copy)";
         string copyId;
 
-        switch (_editingCardScope)
+        switch (_editingCardKind)
         {
-            case TagScope.Persona:
+            case CardKind.Persona:
                 if (await Data.Personas.ReadAsync(sourceId, cancellationToken).ConfigureAwait(false) is not Persona persona)
                     return UICommandResult.Ok();
 
@@ -1121,7 +1116,7 @@ internal abstract partial class ShellController
                 CardPictures.Copy(Data.Personas, sourceId, copyId);
                 break;
 
-            case TagScope.World:
+            case CardKind.World:
                 if (await Data.Worlds.ReadAsync(sourceId, cancellationToken).ConfigureAwait(false) is not World world)
                     return UICommandResult.Ok();
 
@@ -1129,7 +1124,7 @@ internal abstract partial class ShellController
                 CardPictures.Copy(Data.Worlds, sourceId, copyId);
                 break;
 
-            case TagScope.Profile:
+            case CardKind.Profile:
                 if (await Data.Profiles.ReadAsync(sourceId, cancellationToken).ConfigureAwait(false) is not CharacterProfile sourceProfile)
                     return UICommandResult.Ok();
 
@@ -1144,7 +1139,7 @@ internal abstract partial class ShellController
 
                 break;
 
-            case TagScope.Character:
+            case CardKind.Character:
             default:
                 if (await Data.Characters.ReadAsync(sourceId, cancellationToken).ConfigureAwait(false) is not Character character)
                     return UICommandResult.Ok();
@@ -1160,7 +1155,7 @@ internal abstract partial class ShellController
 
         await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
         await OnCardChangedAsync(cancellationToken).ConfigureAwait(false);
-        _ = await OpenCardEditorAsync(_editingCardScope, copyId, cancellationToken).ConfigureAwait(false);
+        _ = await OpenCardEditorAsync(_editingCardKind, copyId, cancellationToken).ConfigureAwait(false);
 
         return UICommandResult.Ok();
     }
@@ -1172,6 +1167,6 @@ internal abstract partial class ShellController
         if (_editingCardId is not string cardId)
             return UICommandResult.Ok();
 
-        return AskDeleteCardByScope(_editingCardScope, cardId);
+        return AskDeleteCardByKind(_editingCardKind, cardId);
     }
 }

@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <InMonorepo>true</InMonorepo>
-    <CoreVersion>2.0.1</CoreVersion>
+    <CoreVersion>2.1.0</CoreVersion>
     <Version>$(CoreVersion)</Version>
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>

@@ -404,9 +404,6 @@ internal sealed partial class BlueprintController : ShellController
     [RecursiveMember]
     public partial string BlueprintAuthorsNote { get; set; } = string.Empty;
 
-    [RecursiveMember]
-    public partial string BlueprintPostHistoryInstructions { get; set; } = string.Empty;
-
     [RecursiveMember(false)]
     public RecursiveCollection<BlueprintDiagnosticRow> ValidationIssues { get; } = [];
 
@@ -550,7 +547,6 @@ internal sealed partial class BlueprintController : ShellController
             BlueprintGallery.Clear();
             BlueprintBackground.Show(null);
             BlueprintAuthorsNote = string.Empty;
-            BlueprintPostHistoryInstructions = string.Empty;
             ValidationIssues.Clear();
             ValidationVisibility = UIVisibility.Collapsed;
             EditorVisibility = UIVisibility.Collapsed;
@@ -581,7 +577,6 @@ internal sealed partial class BlueprintController : ShellController
 
         BlueprintExampleMessages = blueprint.ExampleMessages.TrimEnd('\r', '\n');
         BlueprintAuthorsNote = blueprint.AuthorsNote?.TrimEnd('\r', '\n') ?? string.Empty;
-        BlueprintPostHistoryInstructions = blueprint.PostHistoryInstructions?.TrimEnd('\r', '\n') ?? string.Empty;
         BlueprintBackground.Show(Pictures.BlueprintBackgroundOf(id));
         ShowBlueprintGallery(id, blueprint.ImageTags);
         Categories.Clear();
@@ -831,12 +826,12 @@ internal sealed partial class BlueprintController : ShellController
             return UICommandResult.Ok();
 
         var index = Categories.Count + 1;
-        var baseKey = $"slot_{index.ToString(CultureInfo.InvariantCulture)}";
+        var baseKey = $"slot-{index.ToString(CultureInfo.InvariantCulture)}";
 
         while (Categories.Any(cat => string.Equals(cat.Key, baseKey, StringComparison.OrdinalIgnoreCase)))
         {
             index++;
-            baseKey = $"slot_{index.ToString(CultureInfo.InvariantCulture)}";
+            baseKey = $"slot-{index.ToString(CultureInfo.InvariantCulture)}";
         }
 
         BlueprintCategoryRow added = new()
@@ -848,7 +843,7 @@ internal sealed partial class BlueprintController : ShellController
         };
         added.Options.Add(new BlueprintOptionRow
         {
-            OptionId = "option_1",
+            OptionId = "option-1",
             Label = $"{Context.Translate("chatai.blueprint.option.new") ?? "Option"} 1"
         });
 
@@ -1041,14 +1036,14 @@ internal sealed partial class BlueprintController : ShellController
                 normalizedKey = BlueprintEngine.NormalizeKey(Slug.Of(row.Title));
 
             if (normalizedKey.Length == 0 || BlueprintEngine.IsReservedKey(normalizedKey))
-                normalizedKey = $"slot_{(i + 1).ToString(CultureInfo.InvariantCulture)}";
+                normalizedKey = $"slot-{(i + 1).ToString(CultureInfo.InvariantCulture)}";
 
             var uniqueKey = normalizedKey;
             var suffix = 2;
 
             while (!usedKeys.Add(uniqueKey))
             {
-                uniqueKey = $"{normalizedKey}_{suffix.ToString(CultureInfo.InvariantCulture)}";
+                uniqueKey = $"{normalizedKey}-{suffix.ToString(CultureInfo.InvariantCulture)}";
                 suffix++;
             }
 
@@ -1079,14 +1074,14 @@ internal sealed partial class BlueprintController : ShellController
                         baseOptId = BlueprintEngine.NormalizeKey(Slug.Of(optRow.Label), allowLeadingDigit: true);
 
                     if (baseOptId.Length == 0)
-                        baseOptId = $"option_{(j + 1).ToString(CultureInfo.InvariantCulture)}";
+                        baseOptId = $"option-{(j + 1).ToString(CultureInfo.InvariantCulture)}";
 
                     var uniqueOptId = baseOptId;
                     var optSuffix = 2;
 
                     while (!usedOptionIds.Add(uniqueOptId))
                     {
-                        uniqueOptId = $"{baseOptId}_{optSuffix.ToString(CultureInfo.InvariantCulture)}";
+                        uniqueOptId = $"{baseOptId}-{optSuffix.ToString(CultureInfo.InvariantCulture)}";
                         optSuffix++;
                     }
 
@@ -1156,7 +1151,6 @@ internal sealed partial class BlueprintController : ShellController
             FirstMessages = greetings,
             ExampleMessages = BlueprintExampleMessages.TrimEnd('\r', '\n'),
             AuthorsNote = NullIfBlank(BlueprintAuthorsNote),
-            PostHistoryInstructions = NullIfBlank(BlueprintPostHistoryInstructions),
             ImageTags = _blueprintImageTags,
             Categories = categories,
             Template = Template.Trim('\r', '\n')
@@ -1336,12 +1330,12 @@ internal sealed partial class BlueprintController : ShellController
     private BlueprintOptionRow CreateNextOptionRow(BlueprintCategoryRow category)
     {
         var index = category.Options.Count + 1;
-        var optionId = $"option_{index.ToString(CultureInfo.InvariantCulture)}";
+        var optionId = $"option-{index.ToString(CultureInfo.InvariantCulture)}";
 
         while (category.Options.Any(opt => string.Equals(opt.OptionId, optionId, StringComparison.OrdinalIgnoreCase)))
         {
             index++;
-            optionId = $"option_{index.ToString(CultureInfo.InvariantCulture)}";
+            optionId = $"option-{index.ToString(CultureInfo.InvariantCulture)}";
         }
 
         return new BlueprintOptionRow
@@ -1430,12 +1424,12 @@ internal sealed partial class BlueprintController : ShellController
         }
 
         var index = 1;
-        var fallback = "section_1";
+        var fallback = "section-1";
 
         while (current.Contains(fallback))
         {
             index++;
-            fallback = $"section_{index.ToString(CultureInfo.InvariantCulture)}";
+            fallback = $"section-{index.ToString(CultureInfo.InvariantCulture)}";
         }
 
         return fallback;

@@ -51,16 +51,18 @@ internal abstract partial class ShellController
 
     protected void PrepareNewProfileTags()
     {
-        _editingCardScope = TagScope.Profile;
+        _editingCardKind = CardKind.Profile;
         _editingCardId = null;
         CardTags = [];
 
         IEnumerable<string> carried = KnownCharacters
             .SelectMany(static stored => stored.Document.Tags.Distinct(StringComparer.OrdinalIgnoreCase))
-            .Concat(KnownProfiles.SelectMany(static stored => stored.Document.Tags.Distinct(StringComparer.OrdinalIgnoreCase)));
-        IReadOnlyList<KnownTag> known = TagCatalog.Compose(_characterTagStyles, carried);
-        RefreshCardTagOptions(known, _characterTagColors);
-        SyncAllTags(known, _characterTagColors);
+            .Concat(KnownProfiles.SelectMany(static stored => stored.Document.Tags.Distinct(StringComparer.OrdinalIgnoreCase)))
+            .Concat(KnownPersonas.SelectMany(static stored => stored.Document.Tags.Distinct(StringComparer.OrdinalIgnoreCase)))
+            .Concat(KnownWorlds.SelectMany(static stored => stored.Document.Tags.Distinct(StringComparer.OrdinalIgnoreCase)));
+        IReadOnlyList<KnownTag> known = TagCatalog.Compose(_tagStyles, carried);
+        RefreshCardTagOptions(known, _tagColors);
+        SyncAllTags(known, _tagColors);
     }
 
     private Task ShowTagsAsync(CancellationToken cancellationToken)
@@ -68,7 +70,7 @@ internal abstract partial class ShellController
 
     private async Task RefreshTagsAsync(CancellationToken cancellationToken)
     {
-        IReadOnlyList<KnownTag> known = await TagCatalog.ListAsync(Data, _editingCardScope, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<KnownTag> known = await TagCatalog.ListAsync(Data, cancellationToken).ConfigureAwait(false);
         Dictionary<string, UIThemeColor> colors = TagBadges.ColorsOf(known);
 
         RefreshCardTagOptions(known, colors);
@@ -160,9 +162,9 @@ internal abstract partial class ShellController
 
         var panelVersionBefore = Data.PanelVersion;
 
-        switch (_editingCardScope)
+        switch (_editingCardKind)
         {
-            case TagScope.Persona:
+            case CardKind.Persona:
                 if (await Data.Personas.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is Persona persona)
                 {
                     Persona updated = persona with { Tags = CardTags };
@@ -174,7 +176,7 @@ internal abstract partial class ShellController
 
                 return false;
 
-            case TagScope.World:
+            case CardKind.World:
                 if (await Data.Worlds.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is World world)
                 {
                     World updated = world with { Tags = CardTags };
@@ -186,7 +188,7 @@ internal abstract partial class ShellController
 
                 return false;
 
-            case TagScope.Profile:
+            case CardKind.Profile:
                 if (await Data.Profiles.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is CharacterProfile profile)
                 {
                     CharacterProfile updated = profile with { Tags = CardTags };
@@ -198,7 +200,7 @@ internal abstract partial class ShellController
 
                 return false;
 
-            case TagScope.Character:
+            case CardKind.Character:
             default:
                 if (await Data.Characters.ReadAsync(cardId, cancellationToken).ConfigureAwait(false) is Character character)
                 {
@@ -217,10 +219,10 @@ internal abstract partial class ShellController
     public async Task AddTagAsync(CancellationToken cancellationToken)
     {
         using IDisposable originScope = TrackWriteOrigin();
-        IReadOnlyList<KnownTag> existing = await TagCatalog.ListAsync(Data, _editingCardScope, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<KnownTag> existing = await TagCatalog.ListAsync(Data, cancellationToken).ConfigureAwait(false);
         var name = NextDefaultTagName(existing);
 
-        if (!await TagCatalog.AddAsync(Data, _editingCardScope, name, cancellationToken).ConfigureAwait(false))
+        if (!await TagCatalog.AddAsync(Data, name, cancellationToken).ConfigureAwait(false))
             return;
 
         await RefreshTagsAsync(cancellationToken).ConfigureAwait(false);
@@ -249,7 +251,7 @@ internal abstract partial class ShellController
     {
         using IDisposable originScope = TrackWriteOrigin();
 
-        if (!await TagCatalog.MoveAsync(Data, _editingCardScope, tag, index, cancellationToken).ConfigureAwait(false))
+        if (!await TagCatalog.MoveAsync(Data, tag, index, cancellationToken).ConfigureAwait(false))
             return;
 
         await RefreshTagsAsync(cancellationToken).ConfigureAwait(false);
@@ -264,7 +266,7 @@ internal abstract partial class ShellController
         if (!AllTags.TryGet(tag, out TagRow? row))
             return;
 
-        if (await TagCatalog.RenameAsync(Data, _editingCardScope, row.Id, row.Name, cancellationToken).ConfigureAwait(false))
+        if (await TagCatalog.RenameAsync(Data, row.Id, row.Name, cancellationToken).ConfigureAwait(false))
             await ShowRetaggedAsync(row.Id, row.Name.Trim(), cancellationToken).ConfigureAwait(false);
         else
             row.Name = row.Id;
@@ -274,11 +276,11 @@ internal abstract partial class ShellController
     {
         if (_editingCardId is string cardId && Slug.IsValidId(cardId))
         {
-            Card? card = _editingCardScope switch
+            Card? card = _editingCardKind switch
             {
-                TagScope.Persona => await Data.Personas.ReadAsync(cardId, cancellationToken).ConfigureAwait(false),
-                TagScope.World => await Data.Worlds.ReadAsync(cardId, cancellationToken).ConfigureAwait(false),
-                TagScope.Profile => await Data.Profiles.ReadAsync(cardId, cancellationToken).ConfigureAwait(false),
+                CardKind.Persona => await Data.Personas.ReadAsync(cardId, cancellationToken).ConfigureAwait(false),
+                CardKind.World => await Data.Worlds.ReadAsync(cardId, cancellationToken).ConfigureAwait(false),
+                CardKind.Profile => await Data.Profiles.ReadAsync(cardId, cancellationToken).ConfigureAwait(false),
                 _ => await Data.Characters.ReadAsync(cardId, cancellationToken).ConfigureAwait(false)
             };
 
@@ -314,8 +316,8 @@ internal abstract partial class ShellController
         if (!hasColor && row.Color is not null)
             row.Color = null;
 
-        await TagCatalog.SetColorAsync(Data, _editingCardScope, row.Id, canonical, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<KnownTag> known = await TagCatalog.ListAsync(Data, _editingCardScope, cancellationToken).ConfigureAwait(false);
+        await TagCatalog.SetColorAsync(Data, row.Id, canonical, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<KnownTag> known = await TagCatalog.ListAsync(Data, cancellationToken).ConfigureAwait(false);
         RefreshCardTagOptions(known, TagBadges.ColorsOf(known));
         await LoadChatsAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -324,13 +326,7 @@ internal abstract partial class ShellController
     public UICommandResult AskDeleteTag(string tag)
     {
         _deletingTag = tag;
-        var questionKey = _editingCardScope switch
-        {
-            TagScope.Persona => "chatai.tags.delete.persona.question",
-            TagScope.World => "chatai.tags.delete.world.question",
-            _ => "chatai.tags.delete.question"
-        };
-        DeleteTagQuestion = UIPhrase.Of(questionKey, ("name", tag));
+        DeleteTagQuestion = UIPhrase.Of("chatai.tags.delete.question", ("name", tag));
 
         return UICommandResult.Ok([new OpenDialogEffect(DeleteTagDialogKey)]);
     }
@@ -343,7 +339,7 @@ internal abstract partial class ShellController
         if (_deletingTag is string tag)
         {
             _deletingTag = null;
-            await TagCatalog.DeleteAsync(Data, _editingCardScope, tag, cancellationToken).ConfigureAwait(false);
+            await TagCatalog.DeleteAsync(Data, tag, cancellationToken).ConfigureAwait(false);
             await ShowRetaggedAsync(tag, null, cancellationToken).ConfigureAwait(false);
         }
 

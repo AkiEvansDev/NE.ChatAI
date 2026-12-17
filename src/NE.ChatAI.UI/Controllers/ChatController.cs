@@ -725,9 +725,7 @@ internal sealed partial class ChatController : ShellController
     }
 
     private string ExpandMessageNames(string text)
-        => text.Contains("{{", StringComparison.Ordinal)
-            ? Macros.Render(text, Macros.BuildNames(CharacterName, UserName, _blueprintMacros))
-            : text;
+        => Macros.RenderText(text, CharacterName, UserName, _blueprintMacros);
 
     private string AuthorOf(MessageRole role)
         => role switch
@@ -1828,7 +1826,8 @@ internal sealed partial class ChatController : ShellController
         else
             _ = Messages.Drop(job.Item.Id);
 
-        ShowLastWords(job.ChatId, _chat!.Messages.Count == 0 ? string.Empty : _chat.Messages[^1].Current.Text, bumpToTop: addedMessage);
+        ChatMessage? last = _chat!.Messages.Count == 0 ? null : _chat.Messages[^1];
+        ShowLastWords(job.ChatId, last?.Current.Text ?? string.Empty, bumpToTop: addedMessage, lastIsGreeting: last?.Greeting == true);
     }
 
     [UICommand]

@@ -64,23 +64,27 @@ internal static class CardEditor
             hint
         );
 
-    public static IVisualComponent Area<TSource>(string title, Expression<Func<TSource, object?>> property, int rows, bool expandable = false, string? hint = null)
+    public static IVisualComponent Area<TSource>(string title, Expression<Func<TSource, object?>> property, int rows, bool expandable = false, string? hint = null, string saveCommand = nameof(ShellController.SaveCardAsync))
     {
         CodeInputComponent field = SettingsEditors.MacroInput(title, rows, expandable: expandable)
             .BindValue(property)
-            .OnChange(nameof(ShellController.SaveCardAsync));
+            .OnChange(saveCommand);
 
         return hint is null ? field : UIForm.Field(field, hint);
     }
 
-    public static ContainerComponent FillArea<TSource>(string title, Expression<Func<TSource, object?>> property, bool lineNumbers = false, bool expandable = false, string? hint = null)
+    public static ContainerComponent FillArea<TSource>(string title, Expression<Func<TSource, object?>> property, bool lineNumbers = false, bool expandable = false, string? hint = null, string saveCommand = nameof(ShellController.SaveCardAsync), double minHeight = 160, IVisualComponent? headerAction = null)
     {
         CodeInputComponent area = SettingsEditors.MacroInput(title, 12, lineNumbers, expandable)
             .SetHeight(UILayoutLength.Fill())
-            .SetMinHeight(UILayoutLength.Absolute(160))
+            .SetMinHeight(UILayoutLength.Absolute(minHeight))
             .SetVerticalAlignment(UIAlignment.Stretch)
             .BindValue(property)
-            .OnChange(nameof(ShellController.SaveCardAsync));
+            .OnChange(saveCommand);
+
+        if (headerAction is not null)
+            _ = area.SetHeaderAction(headerAction);
+
         ContainerComponent container = new ContainerComponent()
             .SetHeight(UILayoutLength.Fill())
             .SetRow(1, UIGridUnit.Star())
@@ -92,6 +96,7 @@ internal static class CardEditor
         return container
             .AddRow(UIGridUnit.Auto())
             .AddChild(UIText.Note(hint)
+                .SetFieldNote(true)
                 .SetMargin(UIThickness.All(0, 2, 0, 0))
                 .SetPlacement(1, 2, 24, 1)
             );
@@ -174,20 +179,54 @@ internal static class CardEditor
             title,
             body,
             width: UIColumnWidth.Wide,
-            trailing:
-            [
-                TokensCaption(static x => x.CardTokens),
-                UIIconButtons.Duplicate()
-                    .SetSize(UISize.Small)
-                    .OnClickShowingLoading(nameof(ShellController.DuplicateEditingCardAsync)),
-                UIIconButtons.Delete()
-                    .SetSize(UISize.Small)
-                    .OnClick(nameof(ShellController.AskDeleteEditingCard))
-            ]
+            trailing: CreateTrailing()
         ) with
         {
             CloseOnBackdrop = false
         };
+
+    public static UIDialog CreateDialog(string key, string title, ContainerComponent body, IVisualComponent besideTitle)
+        => UIDialogs.Fill(key, title, new ContainerComponent(), width: UIColumnWidth.Wide) with
+        {
+            CloseOnBackdrop = false,
+            Content = new ContainerComponent()
+                .SetWidth(UIResponsive<UILayoutLength>.Create(UILayoutLength.Fill(), xl: UILayoutLength.Absolute(1080)))
+                .SetHeight(UILayoutLength.Fill())
+                .SetRow(1, UIGridUnit.Auto())
+                .AddRow(UIGridUnit.Star())
+                .AddChild(UILayout.Ends(
+                        UILayout.Row(16,
+                                new TextComponent(UIDialogs.TitleId(key))
+                                    .SetTitle(title)
+                                    .AsTitle()
+                                    .SetVerticalAlignment(UIAlignment.Center),
+                                besideTitle
+                            )
+                            .SetWrap(false),
+                        [
+                            .. CreateTrailing(),
+                            UIIconButtons.Close()
+                                .SetSize(UISize.Small)
+                                .InteractOn(EventNames.Click, new CloseDialogEffect(key) { RaisesClose = true })
+                        ]
+                    )
+                    .SetMargin(UIThickness.All(0, 0, 0, 12))
+                    .SetPlacement(1, 1, 24, 1)
+                )
+                .AddChild(body.SetPlacement(1, 2, 24, 1))
+        };
+
+    private static IVisualComponent[] CreateTrailing()
+        =>
+        [
+            TokensCaption(static x => x.CardTokens),
+            UIIconButtons.Duplicate()
+                .SetSize(UISize.Small)
+                .OnClickShowingLoading(nameof(ShellController.DuplicateEditingCardAsync)),
+            UIIconButtons.Delete()
+                .SetSize(UISize.Small)
+                .OnClick(nameof(ShellController.AskDeleteEditingCard))
+        ];
 
     private static TextComponent TokensCaption(Expression<Func<ShellController, object?>> tokens)
         => UIText.Caption()
@@ -232,18 +271,6 @@ internal static class CardEditor
                     .BindItems<ShellController>(static x => x.AllTags)
                     .FilterBy<TagRow>(ShellController.TagsSearchId, IInputComponent.ValueProperty, static x => x.Name)
                     .ConfigureDefaultEmptyTemplate(static empty => empty.SetTitle("chatai.tags.none").Muted().SetTitleWrap(true))
-                    .AddColumn(
-                        "chatai.tags.column.color",
-                        new ColorInputComponent()
-                            .AsSwatch()
-                            .SetAppearance(UIInputAppearance.Ghost)
-                            .SetSize(UISize.Small)
-                            .SetShowOpacity(true)
-                            .SetAccessibleName("chatai.tags.column.color")
-                            .BindValue<TagRow>(static x => x.Color, UIBindingScope.Relative)
-                            .OnChange(nameof(ShellController.SaveTagColorAsync), UIAction.ArgCurrentItemKey("tag"))
-                            .SetVerticalAlignment(UIAlignment.Center)
-                    )
                     .AddColumn("chatai.tags.column.name", nameText, width: UIGridUnit.Star(1), key: "name")
                     .SetRowHeaderColumn("name")
                     .AddColumn(
@@ -258,6 +285,15 @@ internal static class CardEditor
                     .AddColumn(
                         UIPhrase.Text(string.Empty),
                         UILayout.Row(0,
+                                new ColorInputComponent()
+                                    .AsSwatch()
+                                    .SetAppearance(UIInputAppearance.Ghost)
+                                    .SetSize(UISize.Small)
+                                    .SetShowOpacity(true)
+                                    .SetAccessibleName("chatai.tags.column.color")
+                                    .BindValue<TagRow>(static x => x.Color, UIBindingScope.Relative)
+                                    .OnChange(nameof(ShellController.SaveTagColorAsync), UIAction.ArgCurrentItemKey("tag"))
+                                    .SetVerticalAlignment(UIAlignment.Center),
                                 UIIconButtons.Rename()
                                     .SetSize(UISize.Small)
                                     .InteractOn(EventNames.Click, new RenameItemEffect(nameText)),
