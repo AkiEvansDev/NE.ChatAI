@@ -174,6 +174,15 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .SetWidth(UILayoutLength.Absolute(AvatarSize))
                     .SetHorizontalAlignment(UIAlignment.Center)
                     .BindVisibility<ChatMessageItem>(static x => x.SceneAvatarVisibility, UIBindingScope.Relative),
+                new ImageComponent()
+                    .BindAccessibleName<ChatMessageItem>(static x => x.Author, UIBindingScope.Relative)
+                    .AsContent(ImageComponent.AccessibleNameProperty)
+                    .SetIconFallback(AppIcons.Outline(AppIcons.Npc))
+                    .SetAltText("chatai.chat.npc")
+                    .SetShape(UIShape.Circle)
+                    .SetWidth(UILayoutLength.Absolute(AvatarSize))
+                    .SetHorizontalAlignment(UIAlignment.Center)
+                    .BindVisibility<ChatMessageItem>(static x => x.NpcAvatarVisibility, UIBindingScope.Relative),
                 new TextComponent()
                     .BindTitle<ChatMessageItem>(static x => x.TokenCount, UIBindingScope.Relative)
                     .BindTooltip<ChatMessageItem>(static x => x.TokenCountTooltip, UIBindingScope.Relative)

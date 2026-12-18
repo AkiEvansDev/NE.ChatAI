@@ -216,8 +216,8 @@ internal sealed partial class SettingsController
         if (summary.Profiles > 0)
             parts.Add(UIPhrase.Of("chatai.import.archive.profiles", ("count", summary.Profiles)));
 
-        if (summary.Blueprint)
-            parts.Add(new UIPhrase("chatai.import.archive.blueprint"));
+        if (summary.Blueprints > 0)
+            parts.Add(UIPhrase.Of("chatai.import.archive.blueprints", ("count", summary.Blueprints)));
 
         if (summary.Chats > 0)
             parts.Add(UIPhrase.Of("chatai.import.archive.chats", ("count", summary.Chats)));

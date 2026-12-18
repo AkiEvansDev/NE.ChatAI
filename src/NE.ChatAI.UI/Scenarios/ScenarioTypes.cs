@@ -109,6 +109,7 @@ internal sealed record MessageSlice(IReadOnlyList<PromptMessage> Messages, strin
             var speaker = message.Role switch
             {
                 MessageRole.User => userName,
+                MessageRole.Character when message.Npc || !string.IsNullOrWhiteSpace(message.Speaker) => string.IsNullOrWhiteSpace(message.Speaker) ? null : message.Speaker.Trim(),
                 MessageRole.Character => characterName,
                 _ => "System"
             };
@@ -116,7 +117,7 @@ internal sealed record MessageSlice(IReadOnlyList<PromptMessage> Messages, strin
                 ? Macros.Render(message.Text, names ??= Macros.BuildNames(characterName, userName, extraMacros))
                 : message.Text;
 
-            _ = builder.Append(speaker).Append(": ").Append(text);
+            _ = string.IsNullOrEmpty(speaker) ? builder.Append(text) : builder.Append(speaker).Append(": ").Append(text);
         }
 
         return new MessageSlice(slice.Messages, slice.FirstMessageId, slice.LastMessageId, builder.ToString());

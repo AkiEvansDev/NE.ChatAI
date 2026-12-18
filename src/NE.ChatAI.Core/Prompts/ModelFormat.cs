@@ -156,7 +156,7 @@ public sealed record ModelFormat : NamedDocument
     }
 
     /// <summary>Formats the opening of the generated model turn, including empty or prompt-opened thought markers and optional speaker prefix.</summary>
-    public string Opening(string? name)
+    public string Opening(string? name, bool customSpeaker = false)
     {
         StringBuilder opening = OpenTurn();
 
@@ -166,7 +166,7 @@ public sealed record ModelFormat : NamedDocument
             _ = opening.Append(Thought.Prefix);
 
         // Omit speaker prefix while the prompt is open inside a thought block, or the name becomes part of the thought.
-        if (OpensWithSpeaker(name))
+        if (OpensWithSpeaker(name, customSpeaker: customSpeaker))
             _ = opening.Append(name).Append(':');
 
         return opening.ToString();
@@ -181,11 +181,11 @@ public sealed record ModelFormat : NamedDocument
     }
 
     /// <summary>Whether <see cref="Opening"/> ends with <c>&lt;name&gt;:</c> so a leading space in the reply separates the label rather than indenting prose.</summary>
-    public bool OpensWithSpeaker(string? name, bool includeNames = false)
-        => (includeNames || NamesBehavior == NamesBehavior.Always) && !string.IsNullOrEmpty(name) && (!Thought.IsDefined || !Thought.Enabled);
+    public bool OpensWithSpeaker(string? name, bool includeNames = false, bool customSpeaker = false)
+        => (includeNames || NamesBehavior == NamesBehavior.Always || (customSpeaker && NamesBehavior == NamesBehavior.Force)) && !string.IsNullOrEmpty(name) && (!Thought.IsDefined || !Thought.Enabled);
 
     /// <summary>Formats the opening of a reply continuation starting from <paramref name="words"/>.</summary>
-    public string Continuing(string? name, string words)
+    public string Continuing(string? name, string words, bool customSpeaker = false)
     {
         ArgumentNullException.ThrowIfNull(words);
 
@@ -194,7 +194,7 @@ public sealed record ModelFormat : NamedDocument
         if (Thought.IsDefined)
             _ = opening.Append(Thought.Prefix).Append(Thought.Suffix);
 
-        if (NamesBehavior == NamesBehavior.Always && !string.IsNullOrEmpty(name))
+        if ((NamesBehavior == NamesBehavior.Always || (customSpeaker && NamesBehavior == NamesBehavior.Force)) && !string.IsNullOrEmpty(name))
             _ = opening.Append(name).Append(words.Length > 0 && words[0] != ' ' ? ": " : ":");
 
         return opening.Append(words).ToString();

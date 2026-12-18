@@ -28,9 +28,9 @@ public enum DataArchiveScopes
 }
 
 /// <summary>What an imported data archive wrote into the data folder.</summary>
-public sealed record DataArchiveImportSummary(bool Settings, int Presets, int Characters, int Personas, int Worlds, int Chats, int Profiles = 0, bool Blueprint = false)
+public sealed record DataArchiveImportSummary(bool Settings, int Presets, int Characters, int Personas, int Worlds, int Chats, int Profiles = 0, int Blueprints = 0)
 {
-    public bool IsEmpty => !Settings && Presets == 0 && Characters == 0 && Personas == 0 && Worlds == 0 && Chats == 0 && Profiles == 0 && !Blueprint;
+    public bool IsEmpty => !Settings && Presets == 0 && Characters == 0 && Personas == 0 && Worlds == 0 && Chats == 0 && Profiles == 0 && Blueprints == 0;
 }
 
 /// <summary>Packs selected parts of a <see cref="DataFolder"/> into a <c>.zip</c> archive and restores them back in place.</summary>
@@ -237,7 +237,7 @@ public static class DataArchive
                     await AddFileEntryAsync(archive, $"{folderName}/{id}/{fileName}", file, cancellationToken).ConfigureAwait(false);
             }
 
-            if (folderName == CharactersFolder)
+            if (folderName is CharactersFolder or BlueprintsFolder)
                 await AddPictureFolderAsync(archive, Path.Combine(folder, ImagesFolder), $"{folderName}/{id}/{ImagesFolder}", cancellationToken).ConfigureAwait(false);
         }
     }
@@ -390,7 +390,7 @@ public static class DataArchive
         var personas = 0;
         var worlds = 0;
         var profiles = 0;
-        var blueprintImported = false;
+        var blueprints = 0;
         var chats = 0;
         List<string> importedConnections = [];
         HashSet<string> validCards = [with(StringComparer.Ordinal)];
@@ -423,7 +423,7 @@ public static class DataArchive
                     else
                         _ = await data.Blueprints.CreateAsync(legacyBlueprint with { Name = legacyName }, cancellationToken).ConfigureAwait(false);
 
-                    blueprintImported = true;
+                    blueprints++;
                     continue;
                 }
 
@@ -460,7 +460,7 @@ public static class DataArchive
                     {
                         var blueprintName = string.IsNullOrWhiteSpace(incomingBlueprint.Name) ? Blueprint.DefaultName : incomingBlueprint.Name.Trim();
                         await data.Blueprints.WriteAsync(id, incomingBlueprint with { Name = blueprintName }, cancellationToken).ConfigureAwait(false);
-                        blueprintImported = true;
+                        blueprints++;
                     }
                 }
                 else if (manifest.Settings
@@ -525,7 +525,7 @@ public static class DataArchive
                             else if (kind == ProfilesFolder)
                                 profiles++;
                             else if (kind == BlueprintsFolder)
-                                blueprintImported = true;
+                                blueprints++;
                         }
                     }
                 }
@@ -628,10 +628,10 @@ public static class DataArchive
         if (manifest.Content)
             await data.MigrateLegacyBlueprintsAsync(cancellationToken).ConfigureAwait(false);
 
-        if (presets > 0 || characters > 0 || personas > 0 || worlds > 0 || profiles > 0 || blueprintImported)
+        if (presets > 0 || characters > 0 || personas > 0 || worlds > 0 || profiles > 0 || blueprints > 0)
             await DocumentRenames.SyncAllIdsAsync(data, cancellationToken).ConfigureAwait(false);
 
-        return new DataArchiveImportSummary(settingsApplied, presets, characters, personas, worlds, chats, profiles, blueprintImported);
+        return new DataArchiveImportSummary(settingsApplied, presets, characters, personas, worlds, chats, profiles, blueprints);
     }
 
     private static Dictionary<string, ZipArchiveEntry> IndexEntries(ZipArchive archive)

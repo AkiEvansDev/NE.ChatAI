@@ -49,11 +49,23 @@ public sealed record ChatMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Greeting { get; init; }
 
+    /// <summary>True when this character reply plays a side character or unprefixed multi-actor turn rather than <c>{{char}}</c> alone.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Npc { get; init; }
+
+    /// <summary>Explicit side-character name (<c>/npc Name</c>) shown as the turn's author and speaker prefix; <c>null</c> for an unnamed <c>/npc</c> or normal <c>{{char}}</c> turn.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Speaker { get; init; }
+
     public IReadOnlyList<MessageVariant> Variants { get; init; } = [];
 
     public int Chosen { get; init; }
 
     public DateTimeOffset At { get; init; }
+
+    /// <summary>Whether this message is a side-character turn (<see cref="Npc"/> or an explicit <see cref="Speaker"/>).</summary>
+    [JsonIgnore]
+    public bool IsNpc => Npc || !string.IsNullOrWhiteSpace(Speaker);
 
     /// <summary>The variant shown and sent: the chosen one.</summary>
     [JsonIgnore]

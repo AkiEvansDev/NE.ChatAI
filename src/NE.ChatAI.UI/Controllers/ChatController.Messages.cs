@@ -41,11 +41,26 @@ internal sealed partial class ChatController
             if (busy || _chat is null)
                 return;
 
-            MessageRole? role = IndexOf(messageId) is >= 0 and var at
-                ? _chat.Messages[at].Role
-                : (Messages.Held(messageId) is ChatMessageItem held ? held.Role : null);
+            MessageRole? role;
+            var isNpc = false;
 
-            if (role == MessageRole.Character)
+            if (IndexOf(messageId) is >= 0 and var at)
+            {
+                ChatMessage target = _chat.Messages[at];
+                role = target.Role;
+                isNpc = target.IsNpc;
+            }
+            else if (Messages.Held(messageId) is ChatMessageItem held)
+            {
+                role = held.Role;
+                isNpc = held.Npc;
+            }
+            else
+            {
+                role = null;
+            }
+
+            if (role == MessageRole.Character && !isNpc)
             {
                 if (_profileId is string liveProfileId)
                 {
@@ -337,17 +352,17 @@ internal sealed partial class ChatController
             Chat preTurnChat = _chat;
             var trimmedRecords = false;
 
-            if (kind == ReplyKind.Remake)
+            if (kind is ReplyKind.Remake or ReplyKind.Continuation)
             {
                 IReadOnlyList<ChatRecord> keptRecords = ChatRecords.DropInsertionsFrom(_chat.Messages, _chat.Records, at);
-                IReadOnlyList<ChatVisual> keptVisuals = ChatVisuals.DropFrom(_chat.Messages, _chat.Visuals, at);
+                IReadOnlyList<ChatVisual> keptVisuals = kind == ReplyKind.Remake ? ChatVisuals.DropFrom(_chat.Messages, _chat.Visuals, at) : _chat.Visuals;
                 trimmedRecords = !ReferenceEquals(keptRecords, _chat.Records);
 
                 if (trimmedRecords || !ReferenceEquals(keptVisuals, _chat.Visuals))
                     _chat = _chat with { Records = keptRecords, Visuals = keptVisuals };
             }
 
-            job = BeginReply(profile, chatId, preTurnChat, kind, item, [.. _chat.Messages.Take(at)], kind == ReplyKind.Continuation ? message.Current.Text : null, persistInitialChat: false);
+            job = BeginReply(profile, chatId, preTurnChat, kind, item, [.. _chat.Messages.Take(at)], kind == ReplyKind.Continuation ? message.Current.Text : null, persistInitialChat: false, npc: message.IsNpc, replySpeaker: NormalizeSpeaker(message.Speaker));
             RefreshVisuals();
 
             if (at < _chat.Messages.Count - 1)

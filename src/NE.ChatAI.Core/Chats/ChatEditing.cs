@@ -250,22 +250,25 @@ public static class ChatEditing
     /// <summary>Puts <paramref name="words"/> after the shown variant's own: the reply continued.</summary>
     public static Chat Extend(Chat chat, string messageId, string words, GenerationRecord? record)
     {
+        ArgumentNullException.ThrowIfNull(chat);
         ArgumentNullException.ThrowIfNull(words);
 
-        Chat changed = Change(chat, messageId, message => WithCurrent(message, Extended(message.Current, words, record)));
+        var at = IndexOf(chat.Messages, messageId);
 
-        return ReferenceEquals(changed, chat) ? chat : changed with { Generations = Recorded(chat, record) };
-    }
-
-    private static Chat Change(Chat chat, string messageId, Func<ChatMessage, ChatMessage> change)
-    {
-        ArgumentNullException.ThrowIfNull(chat);
-
-        var index = IndexOf(chat.Messages, messageId);
-
-        if (index < 0)
+        if (at < 0)
             return chat;
 
+        Chat changed = Change(chat, at, message => WithCurrent(message, Extended(message.Current, words, record)));
+
+        return changed with
+        {
+            Records = ChatRecords.DropInsertionsAt(chat.Messages, chat.Records, at),
+            Generations = Recorded(chat, record)
+        };
+    }
+
+    private static Chat Change(Chat chat, int index, Func<ChatMessage, ChatMessage> change)
+    {
         List<ChatMessage> messages = [.. chat.Messages];
 
         messages[index] = change(messages[index]);
@@ -297,7 +300,7 @@ public static class ChatEditing
         if (at < 0 || string.Equals(chat.Messages[at].Current.Text, text, StringComparison.Ordinal))
             return chat;
 
-        Chat changed = Change(chat, messageId, message => WithCurrent(message, message.Current with { Text = text }));
+        Chat changed = Change(chat, at, message => WithCurrent(message, message.Current with { Text = text }));
 
         return changed with { Records = ChatRecords.OnMessageEdited(chat.Messages, chat.Records, at) };
     }

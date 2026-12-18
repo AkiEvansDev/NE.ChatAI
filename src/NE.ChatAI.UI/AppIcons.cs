@@ -29,6 +29,7 @@ internal static class AppIcons
     public const string Gallery = MaterialIcons.PhotoLibrary;
     public const string Stage = MaterialIcons.Image;
     public const string Scene = MaterialIcons.AutoStories;
+    public const string Npc = MaterialIcons.Group;
     public const string Plugins = MaterialIcons.Extension;
     public const string Context = MaterialIcons.DataUsage;
     public const string TriggerMatch = MaterialIcons.ManageSearch;

@@ -9,8 +9,8 @@ using NE.ChatAI.Chats;
 
 namespace NE.ChatAI.Prompts;
 
-/// <summary>A message of the history as the prompt reads it: who wrote it, its words, the thought before them, whether macros expand, and whether replacement summaries stay pinned ahead of head trimming.</summary>
-public sealed record PromptMessage(MessageRole Role, string Text, string? Thought = null, bool ExpandMacros = false, bool Pinned = false);
+/// <summary>A message of the history as the prompt reads it: who wrote it, its words, the thought before them, whether macros expand, whether replacement summaries stay pinned ahead of head trimming, and optional side-character routing.</summary>
+public sealed record PromptMessage(MessageRole Role, string Text, string? Thought = null, bool ExpandMacros = false, bool Pinned = false, bool Npc = false, string? Speaker = null);
 
 /// <summary>One logical turn of an assembled prompt: its role, the block it counts under, its words, and who speaks it.</summary>
 public sealed record PromptTurn(PromptRole Role, string Block, string Text, string? Speaker = null);
@@ -118,6 +118,7 @@ public static class PromptBuilder
         var characterName = spec.CharacterName.Length > 0 ? spec.CharacterName : spec.Character?.Name ?? string.Empty;
         var userName = spec.UserName.Length > 0 ? spec.UserName : spec.Persona?.Name ?? string.Empty;
         var replySpeaker = spec.ReplySpeaker ?? characterName;
+        var customReplySpeaker = !string.IsNullOrEmpty(spec.ReplySpeaker) && !string.Equals(spec.ReplySpeaker, characterName, StringComparison.Ordinal);
         Dictionary<string, string> names = BuildNames(characterName, userName, spec.ExtraMacros);
         var separator = RenderMultiline(spec.Prompt.ExampleSeparator, names);
         Dictionary<string, string> values = Values(spec, names, separator);
@@ -150,13 +151,14 @@ public static class PromptBuilder
         var noteTurn = notes.Length == 0 ? string.Empty : effectiveFormat is null ? notes : effectiveFormat.Turn(spec.NotePlacement.Role, notes);
         var instructionTurn = formattedInstruction is null ? string.Empty : effectiveFormat is null ? formattedInstruction.Text : effectiveFormat.Turn(formattedInstruction.Role, formattedInstruction.Text);
 
+        var includeReplySpeaker = includeNames || (customReplySpeaker && (effectiveFormat is null || effectiveFormat.NamesBehavior != NamesBehavior.None));
         var continuationTurn = spec.Continuation is { Length: > 0 } continuationWords
-            ? TurnText(includeNames, spec.ReplyRole, continuationWords, replySpeaker)
+            ? TurnText(includeReplySpeaker, spec.ReplyRole, continuationWords, replySpeaker)
             : string.Empty;
-        var bareOpening = effectiveFormat is null ? string.Empty : effectiveFormat.Opening(replySpeaker);
+        var bareOpening = effectiveFormat is null ? string.Empty : effectiveFormat.Opening(replySpeaker, customReplySpeaker);
         var opening = effectiveFormat is null
             ? continuationTurn
-            : spec.Continuation is string words ? effectiveFormat.Continuing(replySpeaker, words) : bareOpening;
+            : spec.Continuation is string words ? effectiveFormat.Continuing(replySpeaker, words, customReplySpeaker) : bareOpening;
 
         Dictionary<string, int> blocks = [with(StringComparer.Ordinal)];
         var topTokens = await counter.CountAsync(topTurn, cancellationToken).ConfigureAwait(false);
@@ -375,8 +377,9 @@ public static class PromptBuilder
     private static async Task<(KeptMessage Message, int Tokens)> MeasureHistoryMessageAsync(PromptSpec spec, ModelFormat? effectiveFormat, bool includeNames, string characterName, string userName, Dictionary<string, string> names, PromptMessage message, ITokenCounter counter, CancellationToken cancellationToken)
     {
         PromptRole role = RoleOf(message);
-        var speaker = SpeakerOf(message.Role, characterName, userName);
-        var body = HistoryText(spec, effectiveFormat, message, names, includeNames ? speaker : null);
+        (var speaker, var customSpeaker) = SpeakerOf(message, characterName, userName);
+        var prefixSpeaker = includeNames || (customSpeaker && (effectiveFormat is null || effectiveFormat.NamesBehavior != NamesBehavior.None));
+        var body = HistoryText(spec, effectiveFormat, message, names, prefixSpeaker ? speaker : null);
         var tokens = await counter.CountAsync(effectiveFormat is null ? body : effectiveFormat.Turn(role, body), cancellationToken).ConfigureAwait(false);
 
         return (new KeptMessage(role, speaker, body), tokens);
@@ -390,16 +393,23 @@ public static class PromptBuilder
             _ => PromptRole.System
         };
 
-    private static string? SpeakerOf(MessageRole role, string characterName, string userName)
+    private static (string? Speaker, bool Custom) SpeakerOf(PromptMessage message, string characterName, string userName)
     {
-        var speaker = role switch
+        if (message.Role == MessageRole.Character && (message.Npc || !string.IsNullOrWhiteSpace(message.Speaker)))
+        {
+            var npcSpeaker = string.IsNullOrWhiteSpace(message.Speaker) ? null : message.Speaker.Trim();
+
+            return (npcSpeaker, npcSpeaker is not null && !string.Equals(npcSpeaker, characterName, StringComparison.Ordinal));
+        }
+
+        var speaker = message.Role switch
         {
             MessageRole.User => userName,
             MessageRole.Character => characterName,
             _ => string.Empty
         };
 
-        return speaker.Length == 0 ? null : speaker;
+        return (speaker.Length == 0 ? null : speaker, false);
     }
 
     private static string HistoryText(PromptSpec spec, ModelFormat? format, PromptMessage message, IReadOnlyDictionary<string, string> names, string? speaker)

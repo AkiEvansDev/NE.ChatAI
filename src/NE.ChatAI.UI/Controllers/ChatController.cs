@@ -38,6 +38,12 @@ internal sealed partial class ChatMessageItem : RecursiveObservable, IBindableIt
     [RecursiveMember(false)]
     public MessageRole Role { get; set; }
 
+    [RecursiveMember(false)]
+    public bool Npc { get; set; }
+
+    [RecursiveMember(false)]
+    public string? Speaker { get; set; }
+
     [RecursiveMember]
     public partial string Author { get; set; } = string.Empty;
 
@@ -49,6 +55,9 @@ internal sealed partial class ChatMessageItem : RecursiveObservable, IBindableIt
 
     [RecursiveMember]
     public partial UIVisibility SceneAvatarVisibility { get; set; } = UIVisibility.Collapsed;
+
+    [RecursiveMember]
+    public partial UIVisibility NpcAvatarVisibility { get; set; } = UIVisibility.Collapsed;
 
     [RecursiveMember]
     public partial bool CanOpenAuthor { get; set; }
@@ -713,32 +722,57 @@ internal sealed partial class ChatController : ShellController
 
         foreach (ChatMessageItem item in Messages.Items)
         {
-            item.Author = AuthorOf(item.Role);
-            item.Avatar = AvatarOf(item.Role);
-            item.ActorAvatarVisibility = item.Role == MessageRole.System ? UIVisibility.Collapsed : UIVisibility.Visible;
-            item.SceneAvatarVisibility = item.Role == MessageRole.System ? UIVisibility.Visible : UIVisibility.Collapsed;
-            item.CanOpenAuthor = !ReferenceEquals(item, Messages.Live) && HasAuthorCard(item.Role);
+            var isLive = ReferenceEquals(item, Messages.Live);
 
-            if (!ReferenceEquals(item, Messages.Live) && item.EditorVisibility != UIVisibility.Visible && indexById.TryGetValue(item.Id, out var index) && _chat.Messages[index] is { Greeting: true } current)
-                item.Text = ExpandMessageNames(current.Current.Text);
+            if (!isLive && indexById.TryGetValue(item.Id, out var index))
+            {
+                ChatMessage current = _chat.Messages[index];
+                ApplyAuthorPresentation(item, current.Role, current.IsNpc, NormalizeSpeaker(current.Speaker));
+
+                if (item.EditorVisibility != UIVisibility.Visible && current.Greeting)
+                    item.Text = ExpandMessageNames(current.Current.Text);
+            }
+            else
+            {
+                ApplyAuthorPresentation(item, item.Role, item.Npc, item.Speaker, isLive);
+            }
         }
+    }
+
+    private static string? NormalizeSpeaker(string? speaker)
+        => string.IsNullOrWhiteSpace(speaker) ? null : speaker.Trim();
+
+    private void ApplyAuthorPresentation(ChatMessageItem item, MessageRole role, bool npc, string? speaker, bool live = false)
+    {
+        var isNpc = role == MessageRole.Character && npc;
+
+        item.Role = role;
+        item.Npc = isNpc;
+        item.Speaker = isNpc ? speaker : null;
+        item.Author = AuthorOf(role, isNpc, speaker);
+        item.Avatar = AvatarOf(role, isNpc);
+        item.ActorAvatarVisibility = role != MessageRole.System && !isNpc ? UIVisibility.Visible : UIVisibility.Collapsed;
+        item.SceneAvatarVisibility = role == MessageRole.System ? UIVisibility.Visible : UIVisibility.Collapsed;
+        item.NpcAvatarVisibility = isNpc ? UIVisibility.Visible : UIVisibility.Collapsed;
+        item.CanOpenAuthor = !live && HasAuthorCard(role, isNpc);
     }
 
     private string ExpandMessageNames(string text)
         => Macros.RenderText(text, CharacterName, UserName, _blueprintMacros);
 
-    private string AuthorOf(MessageRole role)
+    private string AuthorOf(MessageRole role, bool npc = false, string? speaker = null)
         => role switch
         {
             MessageRole.User => UserName,
             MessageRole.System => Context.Translate("chatai.chat.scene") ?? "Scene",
+            MessageRole.Character when npc => !string.IsNullOrWhiteSpace(speaker) ? speaker : (Context.Translate("chatai.chat.npc") ?? "Side character"),
             _ => CharacterName
         };
 
-    private string? AvatarOf(MessageRole role)
+    private string? AvatarOf(MessageRole role, bool npc = false)
         => role switch
         {
-            MessageRole.Character => ActiveCharacterAvatar(),
+            MessageRole.Character when !npc => ActiveCharacterAvatar(),
             MessageRole.User => Pictures.PersonaThumbnailOf(_personaId),
             _ => null
         };
@@ -757,10 +791,10 @@ internal sealed partial class ChatController : ShellController
         return null;
     }
 
-    private bool HasAuthorCard(MessageRole role)
+    private bool HasAuthorCard(MessageRole role, bool npc = false)
         => role switch
         {
-            MessageRole.Character => _character is not null || _profileId is not null,
+            MessageRole.Character when !npc => _character is not null || _profileId is not null,
             MessageRole.User => _persona is not null,
             _ => false
         };
@@ -910,26 +944,18 @@ internal sealed partial class ChatController : ShellController
 
     private ChatMessageItem ItemOf(ChatMessage message, Dictionary<string, int>? precomputedIndexMap)
     {
-        ChatMessageItem item = RowOf(message.Id, message.Role, IsGreeting(message.Id));
+        ChatMessageItem item = RowOf(message.Id, message.Role, IsGreeting(message.Id), message.IsNpc, NormalizeSpeaker(message.Speaker));
 
         Show(item, message, precomputedIndexMap);
 
         return item;
     }
 
-    private ChatMessageItem RowOf(string id, MessageRole role, bool greeting)
+    private ChatMessageItem RowOf(string id, MessageRole role, bool greeting, bool npc = false, string? speaker = null)
     {
-        ChatMessageItem item = new()
-        {
-            Id = id,
-            Role = role,
-            Author = AuthorOf(role),
-            Avatar = AvatarOf(role),
-            ActorAvatarVisibility = role == MessageRole.System ? UIVisibility.Collapsed : UIVisibility.Visible,
-            SceneAvatarVisibility = role == MessageRole.System ? UIVisibility.Visible : UIVisibility.Collapsed,
-            CanOpenAuthor = HasAuthorCard(role)
-        };
+        ChatMessageItem item = new() { Id = id };
 
+        ApplyAuthorPresentation(item, role, npc, speaker);
         PopulateActions(item.Actions, role, greeting);
 
         return item;
@@ -971,14 +997,20 @@ internal sealed partial class ChatController : ShellController
 
     private void Show(ChatMessageItem item, ChatMessage message, Dictionary<string, int>? precomputedIndexMap = null)
     {
-        if (item.Role != message.Role)
+        var npc = message.IsNpc;
+        var speaker = NormalizeSpeaker(message.Speaker);
+
+        if (item.Role != message.Role || item.Npc != npc || !string.Equals(item.Speaker, speaker, StringComparison.Ordinal))
         {
-            item.Role = message.Role;
-            item.Author = AuthorOf(message.Role);
-            item.Avatar = AvatarOf(message.Role);
-            item.ActorAvatarVisibility = message.Role == MessageRole.System ? UIVisibility.Collapsed : UIVisibility.Visible;
-            item.SceneAvatarVisibility = message.Role == MessageRole.System ? UIVisibility.Visible : UIVisibility.Collapsed;
-            PopulateActions(item.Actions, message.Role, IsGreeting(message.Id));
+            var roleChanged = item.Role != message.Role;
+            ApplyAuthorPresentation(item, message.Role, npc, speaker);
+
+            if (roleChanged)
+                PopulateActions(item.Actions, message.Role, IsGreeting(message.Id));
+        }
+        else
+        {
+            item.CanOpenAuthor = HasAuthorCard(message.Role, npc);
         }
 
         var expandedText = message.Greeting ? ExpandMessageNames(message.Current.Text) : message.Current.Text;
@@ -987,7 +1019,6 @@ internal sealed partial class ChatController : ShellController
         TokenCounts counts = generation is { ReplyTokens: > 0 } ? generation.Counts : TokenCounts.Approximate;
 
         item.Text = expandedText;
-        item.CanOpenAuthor = HasAuthorCard(message.Role);
 
         if (!_generating && _editingId == message.Id)
         {
@@ -1135,18 +1166,27 @@ internal sealed partial class ChatController : ShellController
                 return;
             }
 
-            IReadOnlyList<ChatDraftSegment> segments = ChatComposer.Parse(text);
+            ChatParsedDraft parsed = ChatComposer.ParseDraft(text);
 
-            if (segments.Count == 0)
-                return;
-
-            if (beforeSend.Count > 0)
+            if (parsed.Segments.Count == 0)
             {
-                beforeJob = BeginBeforeSend(profile, chatId, beforeSend);
+                if (!parsed.NpcReply || _chat.Messages.Count == 0)
+                    return;
+
+                Draft = string.Empty;
+                _draftGenerationId = null;
+                _draftContinuations.Clear();
+                job = AppendDraftMessagesAndBeginReply(profile, chatId, [], npcReply: true, replySpeaker: parsed.ReplySpeaker);
                 return;
             }
 
-            job = AppendDraftMessagesAndBeginReply(profile, chatId, segments);
+            if (beforeSend.Count > 0)
+            {
+                beforeJob = BeginBeforeSend(profile, chatId, beforeSend, parsed.CleanDraft, parsed.NpcReply, parsed.ReplySpeaker);
+                return;
+            }
+
+            job = AppendDraftMessagesAndBeginReply(profile, chatId, parsed.Segments, npcReply: parsed.NpcReply, replySpeaker: parsed.ReplySpeaker);
         }, cancellationToken).ConfigureAwait(false);
 
         if (busy)
@@ -1180,9 +1220,9 @@ internal sealed partial class ChatController : ShellController
         return (profile, null);
     }
 
-    private BeforeSendJob BeginBeforeSend(ActiveProfile profile, string chatId, IReadOnlyList<StoredDocument<Scenario>> scenarios)
+    private BeforeSendJob BeginBeforeSend(ActiveProfile profile, string chatId, IReadOnlyList<StoredDocument<Scenario>> scenarios, string cleanDraft, bool npcReply, string? replySpeaker)
     {
-        var initialDraft = Draft;
+        var rawDraft = Draft;
         var initialDraftGen = _draftGenerationId;
         IReadOnlyList<string> initialContinuations = _draftContinuations.Count > 0 ? [.. _draftContinuations] : [];
 
@@ -1191,7 +1231,7 @@ internal sealed partial class ChatController : ShellController
         _draftContinuations.Clear();
         EnterGeneratingState(_chat!);
 
-        return new BeforeSendJob(profile, chatId, scenarios, initialDraft, initialDraftGen, initialContinuations);
+        return new BeforeSendJob(profile, chatId, scenarios, cleanDraft, rawDraft, initialDraftGen, initialContinuations, npcReply, replySpeaker);
     }
 
     private void EnterGeneratingState(Chat baselineChat)
@@ -1249,7 +1289,7 @@ internal sealed partial class ChatController : ShellController
             item.ShowVariants(string.Empty, hasVariants: false, hasPrevious: false, hasNext: false);
         }
 
-        if (_liveKind is ReplyKind.Variant or ReplyKind.Remake && (_chat?.Records.Count > 0 || item.Records.Count > 0))
+        if (_liveKind is ReplyKind.Variant or ReplyKind.Remake or ReplyKind.Continuation && (_chat?.Records.Count > 0 || item.Records.Count > 0))
             SyncRecords(item);
     }
 
@@ -1268,7 +1308,7 @@ internal sealed partial class ChatController : ShellController
                 continue;
             }
 
-            item.CanOpenAuthor = HasAuthorCard(item.Role);
+            item.CanOpenAuthor = HasAuthorCard(item.Role, item.Npc);
             item.ToolsVisibility = _editingId == item.Id ? UIVisibility.Collapsed : UIVisibility.Visible;
 
             var index = indexById is not null && indexById.TryGetValue(item.Id, out var found) ? found : -1;
@@ -1288,11 +1328,11 @@ internal sealed partial class ChatController : ShellController
         UpdateSendButtons();
     }
 
-    private ReplyJob AppendDraftMessagesAndBeginReply(ActiveProfile profile, string chatId, IReadOnlyList<ChatDraftSegment> segments, int? beforeSendGenerationStart = null)
+    private ReplyJob AppendDraftMessagesAndBeginReply(ActiveProfile profile, string chatId, IReadOnlyList<ChatDraftSegment> segments, int? beforeSendGenerationStart = null, bool npcReply = false, string? replySpeaker = null)
     {
         Chat preTurnChat = _chat!;
         var previousTailId = preTurnChat.Messages.Count > 0 ? preTurnChat.Messages[^1].Id : null;
-        ChatMessageItem reply = RowOf(ChatLibrary.NewMessageId(), MessageRole.Character, greeting: false);
+        ChatMessageItem reply = RowOf(ChatLibrary.NewMessageId(), MessageRole.Character, greeting: false, npc: npcReply, speaker: replySpeaker);
         var scrolledUp = Messages.HasMoreAfter;
 
         if (segments.Count > 0)
@@ -1356,7 +1396,7 @@ internal sealed partial class ChatController : ShellController
         }
 
         Messages.Add(reply);
-        ReplyJob job = BeginReply(profile, chatId, preTurnChat, ReplyKind.Message, reply, _chat!.Messages, null, persistInitialChat: !ReferenceEquals(_chat, preTurnChat));
+        ReplyJob job = BeginReply(profile, chatId, preTurnChat, ReplyKind.Message, reply, _chat!.Messages, null, persistInitialChat: !ReferenceEquals(_chat, preTurnChat), npc: npcReply, replySpeaker: replySpeaker);
 
         if (scrolledUp)
             Messages.Reread();
@@ -1374,14 +1414,14 @@ internal sealed partial class ChatController : ShellController
         return chat with { Generations = generations };
     }
 
-    private ReplyJob BeginReply(ActiveProfile profile, string chatId, Chat preTurnChat, ReplyKind kind, ChatMessageItem item, IReadOnlyList<ChatMessage> history, string? continued, bool persistInitialChat)
+    private ReplyJob BeginReply(ActiveProfile profile, string chatId, Chat preTurnChat, ReplyKind kind, ChatMessageItem item, IReadOnlyList<ChatMessage> history, string? continued, bool persistInitialChat, bool npc = false, string? replySpeaker = null)
     {
         _liveKind = kind;
         Messages.Live = item;
         item.ShowLoading(kind != ReplyKind.Continuation);
         EnterGeneratingState(preTurnChat);
 
-        return new ReplyJob(profile, chatId, _chat!, preTurnChat, kind, item, history, continued, persistInitialChat);
+        return new ReplyJob(profile, chatId, _chat!, preTurnChat, kind, item, history, continued, persistInitialChat, npc, replySpeaker);
     }
 
     private async Task SendAfterScenariosAsync(BeforeSendJob beforeJob, CancellationToken lifetime)
@@ -1401,7 +1441,7 @@ internal sealed partial class ChatController : ShellController
                 startChat = _chat;
 
                 if (startChat is null)
-                    RestoreDraft(beforeJob.InitialDraft, beforeJob.InitialDraftGenerationId, beforeJob.InitialContinuations);
+                    RestoreDraft(beforeJob.RawDraft, beforeJob.InitialDraftGenerationId, beforeJob.InitialContinuations);
             }, lifetime).ConfigureAwait(false);
 
             if (startChat is null)
@@ -1433,9 +1473,11 @@ internal sealed partial class ChatController : ShellController
 
                 ApplyCommittedBeforeSendBatch(batch);
 
-                IReadOnlyList<ChatDraftSegment> segments = ChatComposer.Parse(batch.FinalDraft.Trim());
+                ChatParsedDraft finalParsed = ChatComposer.ParseDraft(batch.FinalDraft.Trim());
+                var npcReply = finalParsed.NpcReply || beforeJob.NpcReply;
+                var replySpeaker = finalParsed.ReplySpeaker ?? beforeJob.ReplySpeaker;
 
-                if (segments.Count == 0)
+                if (finalParsed.Segments.Count == 0 && (!npcReply || _chat.Messages.Count == 0))
                 {
                     _draftGenerationId = null;
                     _draftContinuations.Clear();
@@ -1443,7 +1485,14 @@ internal sealed partial class ChatController : ShellController
                 }
                 else
                 {
-                    replyJob = AppendDraftMessagesAndBeginReply(beforeJob.Profile, beforeJob.ChatId, segments, startGenerations);
+                    if (finalParsed.Segments.Count == 0)
+                    {
+                        Draft = string.Empty;
+                        _draftGenerationId = null;
+                        _draftContinuations.Clear();
+                    }
+
+                    replyJob = AppendDraftMessagesAndBeginReply(beforeJob.Profile, beforeJob.ChatId, finalParsed.Segments, startGenerations, npcReply, replySpeaker);
                 }
 
                 RefreshVisuals();
@@ -1510,10 +1559,12 @@ internal sealed partial class ChatController : ShellController
         IChatBackend? backend = null;
         var genKey = "chatai-" + ChatLibrary.NewMessageId();
         var continuing = job.Kind == ReplyKind.Continuation;
+        var customSpeaker = job.Npc && !string.IsNullOrEmpty(job.ReplySpeaker) && !string.Equals(job.ReplySpeaker, CharacterName, StringComparison.Ordinal);
+        var expectedSpeaker = continuing ? null : (job.Npc ? job.ReplySpeaker : CharacterName);
         ReplyReader reader = new(
             profile.EffectiveThoughtFormat(continuing),
-            continuing ? null : CharacterName,
-            !continuing && profile.EffectiveFormat?.OpensWithSpeaker(CharacterName, profile.Prompt.IncludeNames) == true
+            expectedSpeaker,
+            !continuing && profile.EffectiveFormat?.OpensWithSpeaker(expectedSpeaker, profile.Prompt.IncludeNames, customSpeaker) == true
         );
         var before = job.Continued ?? string.Empty;
         DateTimeOffset started = DateTimeOffset.UtcNow;
@@ -1669,9 +1720,9 @@ internal sealed partial class ChatController : ShellController
     }
 
     private Task<BuiltPrompt> BuildPromptAsync(ReplyJob job, int contextLength, IChatBackend backend, string? model, CancellationToken cancellationToken)
-        => BuildPromptAsync(job.Profile, job.Chat, job.History, job.Continued, contextLength, backend, model, cancellationToken);
+        => BuildPromptAsync(job.Profile, job.Chat, job.History, job.Continued, contextLength, backend, model, cancellationToken, job.Npc ? (job.ReplySpeaker ?? string.Empty) : null);
 
-    private async Task<BuiltPrompt> BuildPromptAsync(ActiveProfile profile, Chat chat, IReadOnlyList<ChatMessage> history, string? continued, int contextLength, IChatBackend? backend, string? model, CancellationToken cancellationToken)
+    private async Task<BuiltPrompt> BuildPromptAsync(ActiveProfile profile, Chat chat, IReadOnlyList<ChatMessage> history, string? continued, int contextLength, IChatBackend? backend, string? model, CancellationToken cancellationToken, string? replySpeaker = null)
     {
         Character? character = null;
         Persona? persona = null;
@@ -1704,6 +1755,7 @@ internal sealed partial class ChatController : ShellController
             AuthorsNotes = [settings.AuthorsNote, character?.AuthorsNote, chat.AuthorsNote],
             NotePlacement = settings.AuthorsNotePlacement,
             History = projectedHistory,
+            ReplySpeaker = replySpeaker,
             Continuation = continued
         };
 
@@ -1739,7 +1791,7 @@ internal sealed partial class ChatController : ShellController
         {
             var cut = Messages.EndsAtLive;
             var previousTailId = _chat is { Messages.Count: > 0 } ? _chat.Messages[^1].Id : null;
-            var revertedRemakeRecords = false;
+            var revertedRecords = false;
             Messages.ClearLive();
             _liveKind = null;
 
@@ -1751,9 +1803,9 @@ internal sealed partial class ChatController : ShellController
                 {
                     _chat = kept;
                 }
-                else if (job.Kind == ReplyKind.Remake)
+                else if (job.Kind is ReplyKind.Remake or ReplyKind.Continuation)
                 {
-                    revertedRemakeRecords = !ReferenceEquals(_chat.Records, job.PreTurnChat.Records);
+                    revertedRecords = !ReferenceEquals(_chat.Records, job.PreTurnChat.Records);
                     _chat = job.PreTurnChat;
                 }
 
@@ -1776,7 +1828,7 @@ internal sealed partial class ChatController : ShellController
 
                 RefreshVisuals();
 
-                if (revertedRemakeRecords)
+                if (revertedRecords)
                     RefreshRealizedRecords();
 
                 RefreshLoadedStatistics();
@@ -1811,10 +1863,10 @@ internal sealed partial class ChatController : ShellController
 
         return job.Kind switch
         {
-            ReplyKind.Message when said => ChatEditing.Append(_chat!, new ChatMessage { Id = job.Item.Id, Role = MessageRole.Character, Variants = [variant], At = DateTimeOffset.UtcNow }, record, seed.ChatSeed),
+            ReplyKind.Message when said => ChatEditing.Append(_chat!, new ChatMessage { Id = job.Item.Id, Role = MessageRole.Character, Npc = job.Npc, Speaker = job.ReplySpeaker, Variants = [variant], At = DateTimeOffset.UtcNow }, record, seed.ChatSeed),
             ReplyKind.Variant when said => ChatEditing.AddVariant(_chat!, job.Item.Id, variant, record),
             ReplyKind.Remake when said => ChatEditing.Remake(job.PreTurnChat, job.Item.Id, variant, record),
-            ReplyKind.Continuation when reader.Text.Length > 0 => ChatEditing.Extend(_chat!, job.Item.Id, reader.Text, record),
+            ReplyKind.Continuation when reader.Text.Length > 0 => ChatEditing.Extend(job.PreTurnChat, job.Item.Id, reader.Text, record),
             _ => null
         };
     }
@@ -1881,9 +1933,9 @@ internal sealed partial class ChatController : ShellController
         Continuation
     }
 
-    private sealed record ReplyJob(ActiveProfile Profile, string ChatId, Chat Chat, Chat PreTurnChat, ReplyKind Kind, ChatMessageItem Item, IReadOnlyList<ChatMessage> History, string? Continued, bool PersistInitialChat);
+    private sealed record ReplyJob(ActiveProfile Profile, string ChatId, Chat Chat, Chat PreTurnChat, ReplyKind Kind, ChatMessageItem Item, IReadOnlyList<ChatMessage> History, string? Continued, bool PersistInitialChat, bool Npc = false, string? ReplySpeaker = null);
 
-    private sealed record BeforeSendJob(ActiveProfile Profile, string ChatId, IReadOnlyList<StoredDocument<Scenario>> Scenarios, string InitialDraft, string? InitialDraftGenerationId, IReadOnlyList<string> InitialContinuations);
+    private sealed record BeforeSendJob(ActiveProfile Profile, string ChatId, IReadOnlyList<StoredDocument<Scenario>> Scenarios, string CleanDraft, string RawDraft, string? InitialDraftGenerationId, IReadOnlyList<string> InitialContinuations, bool NpcReply = false, string? ReplySpeaker = null);
 }
 
 internal static partial class ChatLog

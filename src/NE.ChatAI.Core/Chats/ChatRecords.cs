@@ -118,7 +118,7 @@ public static class ChatRecords
             }
 
             ChatMessage message = messages[i];
-            turns.Add(new ChatProjectedTurn(new PromptMessage(message.Role, message.Current.Text, message.Current.Thought, ExpandMacros: message.Greeting), message.Id, message.Id));
+            turns.Add(new ChatProjectedTurn(ToPromptMessage(message), message.Id, message.Id));
             AppendInsertions(turns, insertions, i, message.Id);
         }
 
@@ -132,11 +132,21 @@ public static class ChatRecords
         for (var i = 0; i < messages.Count; i++)
         {
             ChatMessage message = messages[i];
-            turns.Add(new ChatProjectedTurn(new PromptMessage(message.Role, message.Current.Text, message.Current.Thought, ExpandMacros: message.Greeting), message.Id, message.Id));
+            turns.Add(new ChatProjectedTurn(ToPromptMessage(message), message.Id, message.Id));
         }
 
         return turns;
     }
+
+    private static PromptMessage ToPromptMessage(ChatMessage message)
+        => new(
+            message.Role,
+            message.Current.Text,
+            message.Current.Thought,
+            ExpandMacros: message.Greeting,
+            Npc: message.IsNpc,
+            Speaker: string.IsNullOrWhiteSpace(message.Speaker) ? null : message.Speaker.Trim()
+        );
 
     private static IReadOnlyList<ChatRecord> FilterBeforeAnchor(IReadOnlyList<ChatRecord> records, Dictionary<string, int> indexById, IReadOnlyList<ChatMessage> messages, IReadOnlySet<string> ignoreTags, int cutoff)
     {
@@ -854,16 +864,23 @@ public static class ChatRecords
         return record.After is string afterId && survivingIds.Contains(afterId);
     }
 
-    /// <summary>Removes insertion records (<see cref="ChatRecord.After"/>) anchored at or after <paramref name="fromAt"/> when a message is refreshed.</summary>
+    /// <summary>Removes insertion records (<see cref="ChatRecord.After"/>) anchored at or after <paramref name="fromAt"/> when a message is refreshed or continued.</summary>
     public static IReadOnlyList<ChatRecord> DropInsertionsFrom(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ChatRecord> records, int fromAt)
+        => DropInsertions(messages, records, fromAt, includeFollowing: true);
+
+    internal static IReadOnlyList<ChatRecord> DropInsertionsAt(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ChatRecord> records, int at)
+        => DropInsertions(messages, records, at, includeFollowing: false);
+
+    private static IReadOnlyList<ChatRecord> DropInsertions(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ChatRecord> records, int at, bool includeFollowing)
     {
         ArgumentNullException.ThrowIfNull(messages);
         ArgumentNullException.ThrowIfNull(records);
 
-        if (records.Count == 0 || fromAt < 0 || fromAt >= messages.Count)
+        if (records.Count == 0 || at < 0 || at >= messages.Count)
             return records;
 
-        Dictionary<string, int> indexById = ChatEditing.IndexMap(messages);
+        Dictionary<string, int>? indexById = includeFollowing ? ChatEditing.IndexMap(messages) : null;
+        var targetId = messages[at].Id;
         List<ChatRecord>? kept = null;
 
         for (var i = 0; i < records.Count; i++)
@@ -871,8 +888,9 @@ public static class ChatRecords
             ChatRecord record = records[i];
             var drop = record.Replaces is not { Count: >= 2 }
                 && record.After is string afterId
-                && indexById.TryGetValue(afterId, out var afterIndex)
-                && (afterIndex > fromAt || (afterIndex == fromAt && IsVariantActive(record, messages[fromAt])));
+                && (includeFollowing
+                    ? indexById!.TryGetValue(afterId, out var afterIndex) && (afterIndex > at || (afterIndex == at && IsVariantActive(record, messages[at])))
+                    : string.Equals(afterId, targetId, StringComparison.Ordinal) && IsVariantActive(record, messages[at]));
 
             if (drop)
                 kept ??= ChatEditing.CopyPrefix(records, i);

@@ -61,6 +61,7 @@ internal sealed partial class ChatController
     public const string SlashSceneKey = "role:scene";
     public const string SlashUserKey = "role:user";
     public const string SlashCharacterKey = "role:char";
+    public const string SlashNpcKey = "role:npc";
     private const string StreamRecordPrefix = "__scenario_stream__:";
 
     private List<StoredDocument<Scenario>> _knownScenarios = [];
@@ -232,6 +233,7 @@ internal sealed partial class ChatController
             new UITextTriggerItem(SlashSceneKey, ChatComposer.SceneCommand, Context.Translate("chatai.chat.slash.scene"), AppIcons.Outline(AppIcons.Scene)),
             new UITextTriggerItem(SlashUserKey, ChatComposer.UserCommand, Context.Translate("chatai.chat.slash.user"), AppIcons.Outline(AppIcons.Persona)),
             new UITextTriggerItem(SlashCharacterKey, ChatComposer.CharacterCommand, Context.Translate("chatai.chat.slash.char"), AppIcons.Outline(AppIcons.Chats)),
+            new UITextTriggerItem(SlashNpcKey, ChatComposer.NpcCommand, Context.Translate("chatai.chat.slash.npc"), AppIcons.Outline(AppIcons.Npc)),
             new UITextTriggerItem(ImpersonateAction, ImpersonateAction, Context.Translate("chatai.chat.extras.impersonate"), AppIcons.Outline(AppIcons.Impersonate), insertText: string.Empty)
         ];
 
@@ -286,7 +288,7 @@ internal sealed partial class ChatController
     private void SyncRecords(ChatMessageItem item, Dictionary<string, int>? precomputedIndexMap = null)
     {
         List<(string Id, UIPhrase Title, string Text, bool Streaming)> desired = [];
-        var hideSavedInsertions = (ReferenceEquals(item, Messages.Live) && _liveKind is ReplyKind.Variant or ReplyKind.Remake)
+        var hideSavedInsertions = (ReferenceEquals(item, Messages.Live) && _liveKind is ReplyKind.Variant or ReplyKind.Remake or ReplyKind.Continuation)
             || (_editingId == item.Id && _editingNew);
 
         if (_chat is { Records.Count: > 0 } chat)
@@ -592,19 +594,21 @@ internal sealed partial class ChatController
             commitImmediately: false,
             startChat,
             cancellationToken,
-            (beforeJob.InitialDraft, beforeJob.InitialDraftGenerationId, beforeJob.InitialContinuations)
+            (beforeJob.CleanDraft, beforeJob.RawDraft, beforeJob.InitialDraftGenerationId, beforeJob.InitialContinuations)
         );
 
-    private async Task<ScenarioBatchResult> RunScenarioBatchOnOpenChatAsync(string chatId, Chat startChat, IReadOnlyList<StoredDocument<Scenario>> scenarios, bool bypassGates, bool commitImmediately, Chat? preTurnChat, CancellationToken cancellationToken, (string Draft, string? GenerationId, IReadOnlyList<string> Continuations)? capturedDraft = null)
+    private async Task<ScenarioBatchResult> RunScenarioBatchOnOpenChatAsync(string chatId, Chat startChat, IReadOnlyList<StoredDocument<Scenario>> scenarios, bool bypassGates, bool commitImmediately, Chat? preTurnChat, CancellationToken cancellationToken, (string Draft, string RestoreDraft, string? GenerationId, IReadOnlyList<string> Continuations)? capturedDraft = null)
     {
         ModelClients clients = Context.Services.GetRequiredService<ModelClients>();
         var initialDraft = string.Empty;
+        var restoreDraft = string.Empty;
         string? initialDraftGen = null;
         List<string> initialContinuations = [];
 
-        if (capturedDraft is var (capturedText, capturedGen, capturedCont))
+        if (capturedDraft is var (capturedText, capturedRestore, capturedGen, capturedCont))
         {
             initialDraft = capturedText;
+            restoreDraft = capturedRestore;
             initialDraftGen = capturedGen;
             initialContinuations = [.. capturedCont];
         }
@@ -613,12 +617,13 @@ internal sealed partial class ChatController
             await Context.Runtime.InvokeAsync(() =>
             {
                 initialDraft = Draft;
+                restoreDraft = Draft;
                 initialDraftGen = _draftGenerationId;
                 initialContinuations = [.. _draftContinuations];
             }, CancellationToken.None).ConfigureAwait(false);
         }
 
-        DraftStreamState draftState = new(initialDraft, initialDraftGen, initialContinuations);
+        DraftStreamState draftState = new(initialDraft, restoreDraft, initialDraftGen, initialContinuations);
         var allSucceeded = true;
 
         ScenarioBatchCallbacks callbacks = new()
@@ -644,7 +649,7 @@ internal sealed partial class ChatController
         {
             await Context.Runtime.InvokeAsync(() =>
             {
-                RestoreDraft(initialDraft, initialDraftGen, initialContinuations);
+                RestoreDraft(restoreDraft, initialDraftGen, initialContinuations);
                 _streamingRecords.Clear();
                 RefreshRealizedRecords();
             }, CancellationToken.None).ConfigureAwait(false);
@@ -728,7 +733,7 @@ internal sealed partial class ChatController
             {
                 if (!commitImmediately)
                 {
-                    RestoreDraft(draftState.InitialDraft, initialDraftGen, initialContinuations);
+                    RestoreDraft(draftState.RestoreDraft, initialDraftGen, initialContinuations);
                     draftState.StreamingScenarioId = null;
                 }
                 else if (draftState.StreamingScenarioId == scenario.Id)
@@ -971,9 +976,11 @@ internal sealed partial class ChatController
 
     private sealed record ScenarioBatchResult(Chat Chat, bool AllSucceeded, string FinalDraft, string? DraftGenerationId, IReadOnlyList<string> DraftContinuations, bool ReopenStage);
 
-    private sealed class DraftStreamState(string initialDraft, string? initialGenerationId, List<string> initialContinuations)
+    private sealed class DraftStreamState(string initialDraft, string restoreDraft, string? initialGenerationId, List<string> initialContinuations)
     {
         public string InitialDraft { get; } = initialDraft;
+
+        public string RestoreDraft { get; } = restoreDraft;
 
         public string CommittedDraft { get; private set; } = initialDraft;
 
