@@ -23,8 +23,6 @@ internal static class ProfileView
                         CardEditor.PersonaField("chatai.character.persona.hint"),
                         CardEditor.WorldField("chatai.character.world.hint")
                     ),
-                    UIText.Note("chatai.profile.editor.hint")
-                        .BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility),
                     CreateUnconfiguredBanner(),
                     CreateFieldsList(static x => x.CardProfileFields).BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility)
                 ),
@@ -75,7 +73,7 @@ internal static class ProfileView
                         .OnClickShowingLoading(nameof(ShellController.ConfirmBlueprintStartAsync))
                 )
             ),
-            besideTitle: UIButtons.Ghost("chatai.profile.randomize", AppIcons.Outline(AppIcons.Randomize))
+            besideTitle: UIButtons.Surface("chatai.profile.randomize", AppIcons.Outline(AppIcons.Randomize))
                 .SetSize(UISize.Small)
                 .SetVerticalAlignment(UIAlignment.Center)
                 .BindVisibility<ShellController>(static x => x.ProfileConfiguredVisibility)
