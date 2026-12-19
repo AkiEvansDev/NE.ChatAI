@@ -222,14 +222,18 @@ internal sealed partial class SystemPromptDraft : RecursiveObservable, IDocument
     [RecursiveMember]
     public partial string Content { get; set; } = string.Empty;
 
+    [RecursiveMember]
+    public partial string NpcInstruction { get; set; } = string.Empty;
+
     public void Show(SystemPromptPreset system)
     {
         Name = system.Name;
         Content = system.Content.TrimEnd('\r', '\n');
+        NpcInstruction = (system.NpcInstruction ?? string.Empty).TrimEnd('\r', '\n');
     }
 
     public SystemPromptPreset Apply(SystemPromptPreset kept)
-        => kept with { Name = Name.Trim(), Content = Content.TrimEnd('\r', '\n') };
+        => kept with { Name = Name.Trim(), Content = Content.TrimEnd('\r', '\n'), NpcInstruction = NpcInstruction.TrimEnd('\r', '\n') };
 }
 
 /// <summary>A prompt preset as its editor shows it.</summary>

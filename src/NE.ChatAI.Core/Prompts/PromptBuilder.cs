@@ -136,7 +136,7 @@ public static class PromptBuilder
 
         var historyLore = LoreText(spec, LorePosition.InHistory, names);
         var notes = Notes(spec, names);
-        PromptTurn? instruction = spec.Instruction is { Text.Length: > 0 } rawInstruction ? rawInstruction with { Text = Macros.Render(rawInstruction.Text, names).TrimEnd('\r', '\n') } : null;
+        PromptTurn? instruction = RenderInstruction(spec.Instruction, names, spec.ReplySpeaker, spec.Continuation);
         ModelFormat? effectiveFormat = format is not null && spec.Prompt.IncludeNames && format.NamesBehavior != NamesBehavior.Always
             ? format with { NamesBehavior = NamesBehavior.Always }
             : format;
@@ -278,6 +278,21 @@ public static class PromptBuilder
 
     private static string Notes(PromptSpec spec, Dictionary<string, string> names)
         => string.Join('\n', spec.AuthorsNotes.Where(static note => !string.IsNullOrWhiteSpace(note)).Select(note => Macros.Render(note!, names).Trim()));
+
+    private static PromptTurn? RenderInstruction(PromptTurn? rawInstruction, Dictionary<string, string> names, string? replySpeaker, string? continuation)
+    {
+        if (rawInstruction is not { Text.Length: > 0 })
+            return null;
+
+        Dictionary<string, string> instructionNames = new(names, StringComparer.OrdinalIgnoreCase)
+        {
+            ["npc"] = replySpeaker ?? string.Empty,
+            ["continue"] = !string.IsNullOrEmpty(continuation) ? "true" : string.Empty
+        };
+        var rendered = Macros.Render(rawInstruction.Text, instructionNames).TrimEnd('\r', '\n');
+
+        return string.IsNullOrWhiteSpace(rendered) ? null : rawInstruction with { Text = rendered };
+    }
 
     private static string TurnText(bool includeNames, PromptRole role, string text, string? speaker)
         => includeNames && role != PromptRole.System && !string.IsNullOrEmpty(speaker)

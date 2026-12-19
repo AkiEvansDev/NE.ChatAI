@@ -34,7 +34,7 @@ public static class SillyTavernImport
 {
     private const string KeptKey = "sillyTavern";
 
-    private static readonly string[] SystemPromptRead = ["name", "content"];
+    private static readonly string[] SystemPromptRead = ["name", "content", "npcInstruction"];
 
     private static readonly string[] InstructRead =
     [
@@ -98,6 +98,7 @@ public static class SillyTavernImport
         {
             Name = JsonValues.String(systemPrompt, "name") ?? fallbackName,
             Content = (JsonValues.String(systemPrompt, "content") ?? string.Empty).TrimEnd('\r', '\n'),
+            NpcInstruction = JsonValues.String(systemPrompt, "npcInstruction")?.TrimEnd('\r', '\n'),
             Extra = Kept(systemPrompt, SystemPromptRead)
         };
 

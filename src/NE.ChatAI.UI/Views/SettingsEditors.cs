@@ -57,6 +57,8 @@ internal static class SettingsEditors
     [
         new() { Label = "{{char}}", Detail = "Character name", Kind = "regex" },
         new() { Label = "{{user}}", Detail = "Persona name", Kind = "regex" },
+        new() { Label = "{{npc}}", Detail = "Side-character name (/npc)", Kind = "regex" },
+        new() { Label = "{{continue}}", Detail = "Continuing a partial reply", Kind = "regex" },
         new() { Label = "{{card}}", Detail = "Venue card name", Kind = "regex" },
         new() { Label = "{{blueprint}}", Detail = "Compiled blueprint sheet", Kind = "regex" },
         new() { Label = "{{exposure}}", Detail = "Aggregated blueprint exposure", Kind = "regex" },
@@ -344,17 +346,18 @@ internal static class SettingsEditors
         => FillEditor(SettingsController.SystemPromptKind, static x => x.SystemPromptOptions, static x => x.SystemPrompt,
             Code("chatai.settings.system-prompt.content", static x => x.SystemPrompt.Draft.Content, SettingsController.SystemPromptKind, 16)
                 .SetHeight(UILayoutLength.Fill())
-                .SetMinHeight(UILayoutLength.Absolute(320))
-                .SetVerticalAlignment(UIAlignment.Stretch)
+                .SetMinHeight(UILayoutLength.Absolute(240))
+                .SetVerticalAlignment(UIAlignment.Stretch),
+            UIForm.Field(Code("chatai.settings.system-prompt.npc", static x => x.SystemPrompt.Draft.NpcInstruction, SettingsController.SystemPromptKind, 4), "chatai.settings.system-prompt.npc.hint")
         );
 
-    private static ContainerComponent FillEditor<T, TDraft>(string kind, Expression<Func<SettingsController, object?>> options, Expression<Func<SettingsController, DocumentEditor<T, TDraft>>> editor, CodeInputComponent field)
+    private static ContainerComponent FillEditor<T, TDraft>(string kind, Expression<Func<SettingsController, object?>> options, Expression<Func<SettingsController, DocumentEditor<T, TDraft>>> editor, CodeInputComponent field, StackPanelComponent? footer = null)
         where T : NamedDocument
         where TDraft : RecursiveObservable, IDocumentDraft<T>, new()
     {
         RecursivePath path = RecursivePath.FromExpression(editor);
-
-        return new ContainerComponent()
+        RecursivePath visibility = path.AppendProperty(nameof(DocumentEditor<,>.Visibility));
+        ContainerComponent container = new ContainerComponent()
             .SetHeight(UILayoutLength.Fill())
             .SetRow(1, UIGridUnit.Auto())
             .AddRow(UIGridUnit.Star())
@@ -363,9 +366,22 @@ internal static class SettingsEditors
                 .SetPlacement(1, 1, 24, 1)
             )
             .AddChild(field
-                .BindVisibility(path.AppendProperty(nameof(DocumentEditor<,>.Visibility)))
+                .BindVisibility(visibility)
                 .SetPlacement(1, 2, 24, 1)
             );
+
+        if (footer is not null)
+        {
+            _ = container
+                .AddRow(UIGridUnit.Auto())
+                .AddChild(footer
+                    .SetMargin(UIThickness.All(0, 12, 0, 0))
+                    .BindVisibility(visibility)
+                    .SetPlacement(1, 3, 24, 1)
+                );
+        }
+
+        return container;
     }
 
     private static CodeInputComponent Code(string title, Expression<Func<SettingsController, object?>> value, string kind, int rows, bool lineNumbers = false)

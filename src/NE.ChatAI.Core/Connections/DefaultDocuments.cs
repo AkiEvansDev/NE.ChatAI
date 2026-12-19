@@ -141,4 +141,28 @@ public static class DefaultDocuments
 
         return await data.Scenarios.ReadAsync(id, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>Deserializes a shipped default document directly from the embedded <c>default/&lt;kind&gt;/&lt;id&gt;.json</c> resource.</summary>
+    public static async Task<T?> ReadBuiltInAsync<T>(string kind, string id, CancellationToken cancellationToken)
+        where T : NamedDocument
+    {
+        ArgumentException.ThrowIfNullOrEmpty(kind);
+        ArgumentException.ThrowIfNullOrEmpty(id);
+
+        Assembly assembly = typeof(DefaultDocuments).Assembly;
+
+        foreach ((var resourceKind, var resourceId, var resource) in EnumerateResources(assembly))
+        {
+            if (!string.Equals(resourceKind, kind, StringComparison.Ordinal) || !string.Equals(resourceId, id, StringComparison.Ordinal))
+                continue;
+
+            Stream stream = assembly.GetManifestResourceStream(resource) ?? throw new InvalidOperationException($"The resource '{resource}' is gone.");
+
+            await using ConfiguredAsyncDisposable disposing = stream.ConfigureAwait(false);
+
+            return await JsonSerializer.DeserializeAsync<T>(stream, DocumentJson.Options, cancellationToken).ConfigureAwait(false);
+        }
+
+        return null;
+    }
 }

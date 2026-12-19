@@ -123,17 +123,21 @@ public static class Profiles
         await data.WriteSettingsAsync(settings with { Connection = DefaultDocuments.ConnectionId }, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Upgrades shipped Gemma 4 and Impersonate documents in <paramref name="data"/> to current field defaults.</summary>
+    /// <summary>Upgrades shipped Gemma 4, system prompts, Impersonate and Scene report documents in <paramref name="data"/> to current field defaults.</summary>
     public static async Task UpgradeBuiltInDocumentsAsync(DataFolder data, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(data);
 
         await UpgradeGemma4FormatAsync(data, cancellationToken).ConfigureAwait(false);
+        await UpgradeSystemPromptsAsync(data, cancellationToken).ConfigureAwait(false);
 
-        if (Directory.Exists(Path.Combine(data.Root, "graphs"))
-            && await data.Scenarios.ReadAsync(DefaultDocuments.ImpersonateScenarioId, cancellationToken).ConfigureAwait(false) is Scenario impersonate)
+        if (Directory.Exists(Path.Combine(data.Root, "graphs")))
         {
-            await UpgradeImpersonateAsync(data, impersonate, cancellationToken).ConfigureAwait(false);
+            if (await data.Scenarios.ReadAsync(DefaultDocuments.ImpersonateScenarioId, cancellationToken).ConfigureAwait(false) is Scenario impersonate)
+                await UpgradeImpersonateAsync(data, impersonate, cancellationToken).ConfigureAwait(false);
+
+            if (await data.Scenarios.ReadAsync(DefaultDocuments.SceneReportScenarioId, cancellationToken).ConfigureAwait(false) is Scenario sceneReport)
+                await UpgradeSceneReportAsync(data, sceneReport, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -151,6 +155,27 @@ public static class Profiles
         }
 
         await data.ModelFormats.WriteAsync(DefaultDocuments.FormatId, format with { Thought = format.Thought with { OpensReply = true } }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task UpgradeSystemPromptsAsync(DataFolder data, CancellationToken cancellationToken)
+    {
+        SystemPromptPreset? fallback = null;
+
+        foreach (StoredDocument<SystemPromptPreset> stored in (await data.SystemPrompts.ListAsync(cancellationToken).ConfigureAwait(false)).Items)
+        {
+            if (stored.Document.NpcInstruction is not null)
+                continue;
+
+            SystemPromptPreset? builtIn = await DefaultDocuments.ReadBuiltInAsync<SystemPromptPreset>("sysprompts", stored.Id, cancellationToken).ConfigureAwait(false);
+
+            if (builtIn is null)
+            {
+                fallback ??= await DefaultDocuments.ReadBuiltInAsync<SystemPromptPreset>("sysprompts", DefaultDocuments.SystemPromptId, cancellationToken).ConfigureAwait(false);
+                builtIn = fallback;
+            }
+
+            await data.SystemPrompts.WriteAsync(stored.Id, stored.Document with { NpcInstruction = builtIn?.NpcInstruction ?? string.Empty }, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private static async Task UpgradeImpersonateAsync(DataFolder data, Scenario impersonate, CancellationToken cancellationToken)
@@ -182,6 +207,50 @@ public static class Profiles
 
         if (!ReferenceEquals(updated, impersonate))
             await data.Scenarios.WriteAsync(DefaultDocuments.ImpersonateScenarioId, updated, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task UpgradeSceneReportAsync(DataFolder data, Scenario sceneReport, CancellationToken cancellationToken)
+    {
+        if (sceneReport.Trigger.Kind != ScenarioTriggerKind.AfterReply || !HasLegacySceneContextWindow(sceneReport.Sheet))
+            return;
+
+        if (await DefaultDocuments.ReadBuiltInAsync<Scenario>("graphs", DefaultDocuments.SceneReportScenarioId, cancellationToken).ConfigureAwait(false) is not Scenario shipped)
+            return;
+
+        Scenario updated = sceneReport with
+        {
+            Trigger = sceneReport.Trigger with { Kind = ScenarioTriggerKind.BeforeReply },
+            Sheet = shipped.Sheet
+        };
+
+        await data.Scenarios.WriteAsync(DefaultDocuments.SceneReportScenarioId, updated, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool HasLegacySceneContextWindow(JsonElement? sheetElement)
+    {
+        if (sheetElement is not JsonElement root
+            || root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("nodes", out JsonElement nodes)
+            || nodes.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (JsonElement node in nodes.EnumerateArray())
+        {
+            if (node.ValueKind != JsonValueKind.Object
+                || !node.TryGetProperty("id", out JsonElement id)
+                || !string.Equals(id.GetString(), "context", StringComparison.Ordinal)
+                || !node.TryGetProperty("values", out JsonElement values)
+                || values.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            return values.TryGetProperty("Last", out JsonElement last) && last.ValueKind == JsonValueKind.Number && last.TryGetInt32(out var count) && count == 2;
+        }
+
+        return false;
     }
 
     /// <summary>Upgrades any on-disk scenarios carrying a legacy <c>contextShare</c> trigger or retired <c>chat.gate</c> node.</summary>

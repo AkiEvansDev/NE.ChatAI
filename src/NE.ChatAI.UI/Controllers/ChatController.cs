@@ -1755,6 +1755,7 @@ internal sealed partial class ChatController : ShellController
             AuthorsNotes = [settings.AuthorsNote, character?.AuthorsNote, chat.AuthorsNote],
             NotePlacement = settings.AuthorsNotePlacement,
             History = projectedHistory,
+            Instruction = CreateNpcInstruction(profile.SystemPrompt.NpcInstruction, replySpeaker),
             ReplySpeaker = replySpeaker,
             Continuation = continued
         };
@@ -1763,6 +1764,11 @@ internal sealed partial class ChatController : ShellController
 
         return await clients.BuildPromptWithFallbackAsync(spec, profile.Connection, profile.EffectiveFormat, contextLength, profile.Samplers.ReplyLength, backend, model, cancellationToken, exception => Context.Logger.LogBackendFailure(exception)).ConfigureAwait(false);
     }
+
+    private static PromptTurn? CreateNpcInstruction(string? template, string? replySpeaker)
+        => replySpeaker is null || string.IsNullOrWhiteSpace(template)
+            ? null
+            : new PromptTurn(PromptRole.System, PromptBlocks.Instruction, template);
 
     private async Task EndAsync(ReplyJob job, ReplyReader reader, SeedChoice seed, BuiltPrompt? prompt, string? model, int contextLength, DateTimeOffset started, double? promptSeconds, TimeSpan elapsed, (IReadOnlyDictionary<string, int> PromptBlocks, int ReplyTokens, TokenCounts Counts) finalized, CancellationTokenSource generation, bool saveReply, bool canTrigger)
     {
