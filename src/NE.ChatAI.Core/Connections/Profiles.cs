@@ -211,7 +211,9 @@ public static class Profiles
 
     private static async Task UpgradeSceneReportAsync(DataFolder data, Scenario sceneReport, CancellationToken cancellationToken)
     {
-        if (sceneReport.Trigger.Kind != ScenarioTriggerKind.AfterReply || !HasLegacySceneContextWindow(sceneReport.Sheet))
+        var legacyTrigger = sceneReport.Trigger.Kind == ScenarioTriggerKind.AfterReply && HasLegacySceneContextWindow(sceneReport.Sheet);
+
+        if (!legacyTrigger && !HasLegacySceneAskPrompt(sceneReport.Sheet))
             return;
 
         if (await DefaultDocuments.ReadBuiltInAsync<Scenario>("graphs", DefaultDocuments.SceneReportScenarioId, cancellationToken).ConfigureAwait(false) is not Scenario shipped)
@@ -219,7 +221,7 @@ public static class Profiles
 
         Scenario updated = sceneReport with
         {
-            Trigger = sceneReport.Trigger with { Kind = ScenarioTriggerKind.BeforeReply },
+            Trigger = legacyTrigger ? sceneReport.Trigger with { Kind = ScenarioTriggerKind.BeforeReply } : sceneReport.Trigger,
             Sheet = shipped.Sheet
         };
 
@@ -248,6 +250,36 @@ public static class Profiles
             }
 
             return values.TryGetProperty("Last", out JsonElement last) && last.ValueKind == JsonValueKind.Number && last.TryGetInt32(out var count) && count == 2;
+        }
+
+        return false;
+    }
+
+    private static bool HasLegacySceneAskPrompt(JsonElement? sheetElement)
+    {
+        if (sheetElement is not JsonElement root
+            || root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("nodes", out JsonElement nodes)
+            || nodes.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (JsonElement node in nodes.EnumerateArray())
+        {
+            if (node.ValueKind != JsonValueKind.Object
+                || !node.TryGetProperty("id", out JsonElement id)
+                || !string.Equals(id.GetString(), "ask", StringComparison.Ordinal)
+                || !node.TryGetProperty("values", out JsonElement values)
+                || values.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            return values.TryGetProperty("Value", out JsonElement prompt)
+                && prompt.ValueKind == JsonValueKind.String
+                && prompt.GetString() is { } text
+                && text.Contains("ignore hypothetical [Exposure and movement]", StringComparison.Ordinal);
         }
 
         return false;

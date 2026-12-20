@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NE.ChatAI.Characters;
+using NE.ChatAI.Prompts;
 using NE.ChatAI.Storage;
 
 namespace NE.ChatAI.Chats;
@@ -241,7 +242,13 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
         ResolvedChatBlueprint resolved = BlueprintEngine.ResolveProfile(blueprint, profile, profileId, profile.Name);
         var personaId = ResolvePersonaId(data, chat: null, resolved.Character, defaultPersonaId);
         DateTimeOffset now = time.GetUtcNow();
-        List<ChatMessage> messages = BuildGreetingMessages(blueprint?.FirstMessages ?? [], now);
+        IReadOnlyList<string> rawGreetings = blueprint?.FirstMessages ?? [];
+        List<string> branchedGreetings = [with(rawGreetings.Count)];
+
+        for (var i = 0; i < rawGreetings.Count; i++)
+            branchedGreetings.Add(Macros.SelectBranches(rawGreetings[i], resolved.Macros));
+
+        List<ChatMessage> messages = BuildGreetingMessages(branchedGreetings, now);
         Chat chat = new()
         {
             Name = $"{profile.Name} {now.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}",

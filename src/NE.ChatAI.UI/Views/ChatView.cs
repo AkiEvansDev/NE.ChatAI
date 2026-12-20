@@ -295,9 +295,9 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     )
                     .AddChild(UIButtons.Toolbar(
                             RecordAction(UIIconButtons.Edit(), static x => x.ToolsVisibility, nameof(ChatController.EditRecordAsync)),
+                            CreateRecordMenu(),
                             RecordAction(UIIconButtons.Done(), static x => x.EditorVisibility, nameof(ChatController.SaveRecordEditAsync)),
-                            RecordAction(UIIconButtons.Cancel(), static x => x.EditorVisibility, nameof(ChatController.CancelRecordEditAsync)),
-                            RecordAction(UIIconButtons.Delete(), static x => x.ToolsVisibility, nameof(ChatController.DeleteRecordAsync))
+                            RecordAction(UIIconButtons.Cancel(), static x => x.EditorVisibility, nameof(ChatController.CancelRecordEditAsync))
                         )
                         .SetVerticalAlignment(UIAlignment.Start)
                         .SetMargin(UIThickness.All(8, 0, 0, 0))
@@ -312,6 +312,13 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
             .SetSize(UISize.Small)
             .BindVisibility(visibility, UIBindingScope.Relative)
             .OnClick(command, UIAction.ArgCurrentItemKey("recordId"));
+
+    private static SplitButtonComponent CreateRecordMenu()
+        => UIIconButtons.More()
+            .SetSize(UISize.Small)
+            .BindItems<ChatRecordItem>(static x => x.Actions, UIBindingScope.Relative)
+            .BindVisibility<ChatRecordItem>(static x => x.ToolsVisibility, UIBindingScope.Relative)
+            .OnItemClick(nameof(ChatController.RecordActionAsync), UIAction.ArgCurrentItemKey("action"), UIAction.ArgParent<ChatRecordItem>("recordId", static x => x.Id));
 
     private static StackPanelComponent CreateVariantBar()
         => UILayout.Row(2,
@@ -489,6 +496,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
                     .SetStatusBar(false)
                     .SetLineNumbers(true)
                     .SetShowSearchButton()
+                    .SetCopyable()
                     .SetCompletions(false)
                     .SetIsReadOnly(true)
                     .SetHeight(UILayoutLength.Fill())

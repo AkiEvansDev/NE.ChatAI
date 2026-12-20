@@ -132,6 +132,78 @@ public static class Macros
         return rendered.Contains(TrimMarker, StringComparison.Ordinal) ? ApplyTrim(rendered) : rendered;
     }
 
+    /// <summary>Evaluates <c>{{#if name}}…{{else}}…{{/if}}</c> conditionals against <paramref name="values"/> while keeping value and directive macros literal.</summary>
+    public static string SelectBranches(string template, IReadOnlyDictionary<string, string> values)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        ArgumentNullException.ThrowIfNull(values);
+
+        if (!template.Contains("#if", StringComparison.OrdinalIgnoreCase))
+            return template;
+
+        StringBuilder output = new(template.Length);
+        Stack<(bool Writing, bool Outer)> conditions = new();
+        var writing = true;
+        var position = 0;
+
+        while (position < template.Length)
+        {
+            var open = template.IndexOf(Open, position, StringComparison.Ordinal);
+            var close = open < 0 ? -1 : template.IndexOf(Close, open + Open.Length, StringComparison.Ordinal);
+
+            if (open < 0 || close < 0)
+            {
+                if (writing)
+                    _ = output.Append(template, position, template.Length - position);
+
+                break;
+            }
+
+            while (true)
+            {
+                var nestedOpen = template.IndexOf(Open, open + Open.Length, StringComparison.Ordinal);
+
+                if (nestedOpen < 0 || nestedOpen >= close)
+                    break;
+
+                open = nestedOpen;
+            }
+
+            if (writing)
+                _ = output.Append(template, position, open - position);
+
+            var macro = template[(open + Open.Length)..close].Trim();
+            position = close + Close.Length;
+
+            if (IsIfDirective(macro, out var conditionName))
+            {
+                var holds = Lookup(values, conditionName) is { } value && !string.IsNullOrWhiteSpace(value);
+
+                conditions.Push((writing && holds, writing));
+                writing = writing && holds;
+                continue;
+            }
+
+            if (string.Equals(macro, "else", StringComparison.OrdinalIgnoreCase) && conditions.TryPop(out (bool Writing, bool Outer) branch))
+            {
+                conditions.Push((branch.Outer && !branch.Writing, branch.Outer));
+                writing = branch.Outer && !branch.Writing;
+                continue;
+            }
+
+            if (string.Equals(macro, "/if", StringComparison.OrdinalIgnoreCase) && conditions.TryPop(out (bool Writing, bool Outer) ended))
+            {
+                writing = ended.Outer;
+                continue;
+            }
+
+            if (writing)
+                _ = output.Append(template, open, position - open);
+        }
+
+        return output.ToString();
+    }
+
     private static bool IsIfDirective(string macro, out string name)
     {
         if (macro.Length > 3 && macro.StartsWith("#if", StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(macro[3]))

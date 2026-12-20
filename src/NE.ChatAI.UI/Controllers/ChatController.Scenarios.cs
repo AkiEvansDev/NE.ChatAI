@@ -39,12 +39,25 @@ internal sealed partial class ChatRecordItem : RecursiveObservable, IBindableIte
     [RecursiveMember]
     public partial UIVisibility ToolsVisibility { get; set; } = UIVisibility.Visible;
 
+    [RecursiveMember(false)]
+    public RecursiveCollection<MenuItem> Actions { get; } =
+    [
+        UIMenuItems.Refresh(ChatController.RefreshAction),
+        UIMenuItems.Delete(ChatController.DeleteAction)
+    ];
+
     public void ShowEditor(string? draft)
     {
         EditDraft = draft ?? string.Empty;
         TextVisibility = draft is null ? UIVisibility.Visible : UIVisibility.Collapsed;
         EditorVisibility = draft is null ? UIVisibility.Collapsed : UIVisibility.Visible;
         ToolsVisibility = TextVisibility;
+    }
+
+    public void SetCanRefresh(bool canRefresh)
+    {
+        if (Actions.TryGet(ChatController.RefreshAction, out MenuItem? refresh))
+            refresh.Enabled = canRefresh;
     }
 }
 
@@ -66,6 +79,7 @@ internal sealed partial class ChatController
 
     private List<StoredDocument<Scenario>> _knownScenarios = [];
     private string? _editingRecordId;
+    private string? _refreshingRecordId;
     private readonly List<StreamingRecord> _streamingRecords = [];
     private string? _draftGenerationId;
     private readonly List<string> _draftContinuations = [];
@@ -287,9 +301,10 @@ internal sealed partial class ChatController
 
     private void SyncRecords(ChatMessageItem item, Dictionary<string, int>? precomputedIndexMap = null)
     {
-        List<(string Id, UIPhrase Title, string Text, bool Streaming)> desired = [];
+        List<(string Id, UIPhrase Title, string Text, bool Streaming, bool CanRefresh)> desired = [];
         var hideSavedInsertions = (ReferenceEquals(item, Messages.Live) && _liveKind is ReplyKind.Variant or ReplyKind.Remake or ReplyKind.Continuation)
             || (_editingId == item.Id && _editingNew);
+        string? refreshingScenarioAtItem = null;
 
         if (_chat is { Records.Count: > 0 } chat)
         {
@@ -305,8 +320,29 @@ internal sealed partial class ChatController
                 if (_generating && _hiddenBackupRecordIds.Contains(record.Id))
                     continue;
 
-                if (ChatRecords.VisibleAnchorMessageId(record, chat.Messages, chat.Records, indexById) == item.Id)
-                    desired.Add((record.Id, FormatRecordTitle(record, ResolveRecordName(record)), record.Text, false));
+                if (ChatRecords.VisibleAnchorMessageId(record, chat.Messages, chat.Records, indexById) != item.Id)
+                    continue;
+
+                var recordName = ResolveRecordName(record);
+                var canRefresh = HasKnownScenario(record.Scenario);
+
+                if (_generating && _refreshingRecordId == record.Id)
+                {
+                    refreshingScenarioAtItem = record.Scenario;
+                    var streamText = FindStreamingText(record.Scenario, item.Id, out _);
+                    UIPhrase runningTitle = string.IsNullOrWhiteSpace(recordName)
+                        ? UIPhrase.Of("chatai.scenarios.running", ("name", new UIPhrase("chatai.scenarios.record")))
+                        : UIPhrase.Of("chatai.scenarios.running", ("name", recordName));
+                    desired.Add((record.Id, runningTitle, streamText, true, canRefresh));
+                    continue;
+                }
+
+                _ = FindStreamingText(record.Scenario, item.Id, out var overwrittenByStream);
+
+                if (overwrittenByStream)
+                    continue;
+
+                desired.Add((record.Id, FormatRecordTitle(record, recordName), record.Text, false, canRefresh));
             }
         }
 
@@ -314,8 +350,8 @@ internal sealed partial class ChatController
         {
             StreamingRecord stream = _streamingRecords[i];
 
-            if (stream.AnchorMessageId == item.Id)
-                desired.Add((stream.StreamId, UIPhrase.Of("chatai.scenarios.running", ("name", stream.ScenarioName)), stream.Text, true));
+            if (stream.AnchorMessageId == item.Id && !string.Equals(stream.ScenarioId, refreshingScenarioAtItem, StringComparison.Ordinal))
+                desired.Add((stream.StreamId, UIPhrase.Of("chatai.scenarios.running", ("name", stream.ScenarioName)), stream.Text, true, false));
         }
 
         HashSet<string> kept = [with(StringComparer.Ordinal)];
@@ -338,12 +374,13 @@ internal sealed partial class ChatController
 
         for (var i = 0; i < desired.Count; i++)
         {
-            (var id, UIPhrase title, var text, var streaming) = desired[i];
+            (var id, UIPhrase title, var text, var streaming, var canRefresh) = desired[i];
 
             if (item.Records.TryGet(id, out ChatRecordItem? existing))
             {
                 existing.Title = title;
                 existing.Text = text;
+                existing.SetCanRefresh(canRefresh);
 
                 if (streaming)
                 {
@@ -363,17 +400,40 @@ internal sealed partial class ChatController
             }
             else
             {
-                item.Records.Insert(i, new ChatRecordItem
+                ChatRecordItem created = new()
                 {
                     Id = id,
                     Title = title,
                     Text = text,
                     ToolsVisibility = streaming ? UIVisibility.Collapsed : UIVisibility.Visible
-                });
+                };
+                created.SetCanRefresh(canRefresh);
+                item.Records.Insert(i, created);
             }
         }
 
         item.SyncFooterVisibility();
+    }
+
+    private string FindStreamingText(string? scenarioId, string anchorMessageId, out bool hasStream)
+    {
+        hasStream = false;
+
+        if (string.IsNullOrEmpty(scenarioId) || _streamingRecords.Count == 0)
+            return string.Empty;
+
+        for (var i = _streamingRecords.Count - 1; i >= 0; i--)
+        {
+            StreamingRecord stream = _streamingRecords[i];
+
+            if (stream.AnchorMessageId == anchorMessageId && string.Equals(stream.ScenarioId, scenarioId, StringComparison.Ordinal))
+            {
+                hasStream = true;
+                return stream.Text;
+            }
+        }
+
+        return string.Empty;
     }
 
     private static UIPhrase FormatRecordTitle(ChatRecord record, string? name)
@@ -407,6 +467,20 @@ internal sealed partial class ChatController
         }
 
         return string.IsNullOrWhiteSpace(record.Tag) ? null : record.Tag;
+    }
+
+    private bool HasKnownScenario(string? scenarioId)
+    {
+        if (string.IsNullOrWhiteSpace(scenarioId))
+            return false;
+
+        for (var i = 0; i < _knownScenarios.Count; i++)
+        {
+            if (_knownScenarios[i].Id == scenarioId && !_knownScenarios[i].Document.System)
+                return true;
+        }
+
+        return false;
     }
 
     private async Task<UICommandResult?> ScenarioActionAsync(string action, CancellationToken cancellationToken)
@@ -712,6 +786,8 @@ internal sealed partial class ChatController
             {
                 if (previousAnchorId == anchorMessageId && item.Records.TryGet(streamId, out ChatRecordItem? existingStream))
                     existingStream.Text = shown;
+                else if (previousAnchorId == anchorMessageId && _refreshingRecordId is string refreshingId && item.Records.TryGet(refreshingId, out ChatRecordItem? refreshingItem))
+                    refreshingItem.Text = shown;
                 else
                     SyncRecords(item);
             }
@@ -825,9 +901,10 @@ internal sealed partial class ChatController
     {
         await Context.Runtime.InvokeAsync(() =>
         {
-            var refreshRecords = _streamingRecords.Count > 0 || _hiddenBackupRecordIds.Count > 0;
+            var refreshRecords = _streamingRecords.Count > 0 || _hiddenBackupRecordIds.Count > 0 || _refreshingRecordId is not null;
             Activity.Clear(this);
             _streamingRecords.Clear();
+            _refreshingRecordId = null;
             _generating = false;
             _generation = null;
             _hiddenBackupRecordIds.Clear();
@@ -939,6 +1016,203 @@ internal sealed partial class ChatController
 
             FindRealizedRecordItem(recordId)?.ShowEditor(null);
         }, cancellationToken).ConfigureAwait(false);
+
+    [UICommand]
+    public Task<UICommandResult> RecordActionAsync(string action, string recordId, CancellationToken cancellationToken)
+        => action switch
+        {
+            RefreshAction => RefreshRecordAsync(recordId, cancellationToken),
+            DeleteAction => DeleteRecordAsync(recordId, cancellationToken),
+            _ => Task.FromResult(UICommandResult.Ok())
+        };
+
+    private async Task<UICommandResult> RefreshRecordAsync(string recordId, CancellationToken cancellationToken)
+    {
+        string? scenarioId = null;
+        var busy = false;
+
+        await Context.Runtime.InvokeAsync(() =>
+        {
+            busy = _generating;
+
+            if (!busy && _chat?.Records.FirstOrDefault(record => record.Id == recordId) is ChatRecord record)
+                scenarioId = record.Scenario;
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (busy)
+            return Notify("chatai.chat.busy", UIColorStyle.Info);
+
+        if (string.IsNullOrWhiteSpace(scenarioId) || !Slug.IsValidId(scenarioId) || await Data.Scenarios.ReadAsync(scenarioId, cancellationToken).ConfigureAwait(false) is not Scenario scenario || scenario.System)
+            return UICommandResult.Ok();
+
+        string? chatId = null;
+        string? anchorId = null;
+
+        await Context.Runtime.InvokeAsync(() =>
+        {
+            busy = _generating;
+
+            if (busy || _chat is null || OpenChatId is null)
+                return;
+
+            if (_chat.Records.FirstOrDefault(record => record.Id == recordId) is not ChatRecord record || record.Scenario != scenarioId)
+                return;
+
+            if (ChatRecords.AnchorMessageId(record, _chat.Messages) is not string resolvedAnchor || ChatEditing.IndexOf(_chat.Messages, resolvedAnchor) < 0)
+                return;
+
+            chatId = OpenChatId;
+            anchorId = resolvedAnchor;
+            _refreshingRecordId = recordId;
+            EnterGeneratingState(_chat);
+            RefreshRealizedRecords();
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (busy)
+            return Notify("chatai.chat.busy", UIColorStyle.Info);
+
+        if (chatId is not null && anchorId is not null)
+        {
+            StoredDocument<Scenario> stored = new(scenarioId, scenario);
+            Context.Runtime.Start(lifetime => RunRefreshRecordJobAsync(chatId, recordId, anchorId, stored, lifetime));
+        }
+
+        return UICommandResult.Ok();
+    }
+
+    private async Task RunRefreshRecordJobAsync(string chatId, string recordId, string anchorId, StoredDocument<Scenario> scenario, CancellationToken lifetime)
+    {
+        using IDisposable originScope = TrackWriteOrigin();
+        using CancellationTokenSource generation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        ModelClients clients = Context.Services.GetRequiredService<ModelClients>();
+        Chat? scopedChat = null;
+        string? originalTag = null;
+        var initialDraft = string.Empty;
+
+        try
+        {
+            await Context.Runtime.InvokeAsync(() =>
+            {
+                _generation = generation;
+                initialDraft = Draft;
+
+                if (_chat is null || OpenChatId != chatId)
+                    return;
+
+                var anchorIndex = ChatEditing.IndexOf(_chat.Messages, anchorId);
+
+                if (anchorIndex < 0 || _chat.Records.FirstOrDefault(record => record.Id == recordId) is not ChatRecord target)
+                    return;
+
+                originalTag = string.IsNullOrWhiteSpace(target.Tag) ? null : target.Tag.Trim();
+                scopedChat = anchorIndex == _chat.Messages.Count - 1
+                    ? _chat
+                    : _chat with { Messages = [.. _chat.Messages.Take(anchorIndex + 1)] };
+            }, lifetime).ConfigureAwait(false);
+
+            if (scopedChat is null)
+                return;
+
+            ScenarioExecutionOutcome outcome = await ScenarioExecutor.RunOnChatAsync(
+                Context.Services,
+                Data,
+                clients,
+                scopedChat,
+                scenario,
+                _activeGenerations,
+                (nodeId, streamAnchorId, text, thought) => OnScenarioStreamChunkAsync(scenario.Id, scenario.Document.Name, nodeId, streamAnchorId, text, thought),
+                generation.Token,
+                initialDraft,
+                onDraftChunkAsync: null,
+                chatId,
+                bypassGates: true
+            ).ConfigureAwait(false);
+
+            if (outcome.Cancelled || !outcome.Succeeded)
+            {
+                await Context.Runtime.InvokeAsync(() =>
+                {
+                    _refreshingRecordId = null;
+                    ClearScenarioStreams(scenario.Id);
+                    RefreshRealizedRecords();
+                }, CancellationToken.None).ConfigureAwait(false);
+
+                if (!outcome.Cancelled)
+                {
+                    UIPhrase failure = FormatScenarioFailure(scenario.Document.Name, outcome.Error);
+                    await Context.SendEffectsToAllAsync([new ShowNotificationEffect(failure, UIColorStyle.Danger)], CancellationToken.None).ConfigureAwait(false);
+                }
+
+                return;
+            }
+
+            Chat? updatedChat = null;
+
+            await Context.Runtime.InvokeAsync(() =>
+            {
+                _refreshingRecordId = null;
+                ClearScenarioStreams(scenario.Id);
+
+                if (_chat is null || OpenChatId != chatId)
+                    return;
+
+                if (outcome.Delta.Visuals is { Count: > 0 } stagedVisuals)
+                {
+                    for (var i = 0; i < stagedVisuals.Count; i++)
+                    {
+                        if (stagedVisuals[i].Target == ChatVisualTarget.Stage && !string.IsNullOrWhiteSpace(stagedVisuals[i].Image))
+                        {
+                            _stageHiddenByUser = false;
+                            break;
+                        }
+                    }
+                }
+
+                _chat = updatedChat = ApplyRefreshedRecordDelta(_chat, recordId, originalTag, outcome.Delta);
+                RefreshVisuals();
+                RefreshRealizedRecords();
+                RefreshLoadedStatistics();
+            }, CancellationToken.None).ConfigureAwait(false);
+
+            if (updatedChat is not null && Data.Chats.Exists(chatId))
+            {
+                if (await TryWriteChatAsync(chatId, updatedChat, CancellationToken.None).ConfigureAwait(false))
+                    GalleryPictures.SweepUnreferencedChatMedia(Data, chatId, updatedChat.Visuals);
+            }
+        }
+        finally
+        {
+            if (lifetime.IsCancellationRequested)
+                await _activeGenerations.AbortAllAsync(exception => Context.Logger.LogBackendFailure(exception), CancellationToken.None).ConfigureAwait(false);
+            else
+                await ReleaseGenerationAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static Chat ApplyRefreshedRecordDelta(Chat currentChat, string recordId, string? originalTag, ScenarioDelta delta)
+    {
+        if (delta.Records.Count == 0)
+            return delta.ApplyTo(currentChat);
+
+        var targetIndex = 0;
+
+        for (var i = 0; i < delta.Records.Count; i++)
+        {
+            var candidateTag = string.IsNullOrWhiteSpace(delta.Records[i].Tag) ? null : delta.Records[i].Tag!.Trim();
+
+            if (string.Equals(candidateTag, originalTag, StringComparison.Ordinal))
+            {
+                targetIndex = i;
+                break;
+            }
+        }
+
+        List<ChatRecord> records = [.. delta.Records];
+        records[targetIndex] = records[targetIndex] with { Id = recordId };
+        Chat withoutOld = currentChat with { Records = [.. currentChat.Records.Where(record => record.Id != recordId)] };
+
+        return (delta with { Records = records }).ApplyTo(withoutOld);
+    }
 
     [UICommand]
     public async Task<UICommandResult> DeleteRecordAsync(string recordId, CancellationToken cancellationToken)

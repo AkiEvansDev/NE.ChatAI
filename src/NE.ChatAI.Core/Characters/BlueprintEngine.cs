@@ -599,7 +599,7 @@ public static class BlueprintEngine
 
         var optionText = chosen is null ? string.Empty : RenderOptionPart(chosen.Text, chosen, selection);
         List<(string Key, string Text)> renderedParts = chosen is null ? [] : RenderOptionSubParts(chosen, selection);
-        var rendered = AppendCustomNote(optionText, category.Custom ? selection?.Custom : null, separator: null);
+        var rendered = AppendCustomNote(optionText, category.Custom ? selection?.Custom : null, separator: null, IsBulletCategory(category, optionText));
         IReadOnlyList<string> tokens = chosen is not null ? [chosen.Id] : [];
 
         return (rendered, renderedParts, tokens, validIds);
@@ -690,9 +690,56 @@ public static class BlueprintEngine
         return ReplaceValueToken(body, effective);
     }
 
-    private static string AppendCustomNote(string primary, string? customNote, string? separator)
+    private static bool IsBulletCategory(BlueprintCategory category, string primary)
     {
-        var note = customNote?.Trim() ?? string.Empty;
+        if (primary.Length > 0)
+            return IsBulletBlock(primary);
+
+        var hasNonEmpty = false;
+
+        for (var i = 0; i < category.Options.Count; i++)
+        {
+            var body = category.Options[i].Text.Trim('\r', '\n');
+
+            if (body.Length == 0)
+                continue;
+
+            hasNonEmpty = true;
+
+            if (!IsBulletBlock(body))
+                return false;
+        }
+
+        return hasNonEmpty;
+    }
+
+    private static bool IsBulletBlock(string text)
+    {
+        if (text.Contains("\n\n", StringComparison.Ordinal) || text.Contains("\r\n\r\n", StringComparison.Ordinal))
+            return false;
+
+        var lines = text.Split('\n');
+        var hasLine = false;
+
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var trimmed = lines[i].Trim('\r');
+
+            if (trimmed.Length == 0)
+                continue;
+
+            hasLine = true;
+
+            if (!trimmed.StartsWith("- ", StringComparison.Ordinal))
+                return false;
+        }
+
+        return hasLine;
+    }
+
+    private static string AppendCustomNote(string primary, string? customNote, string? separator, bool bulletItems)
+    {
+        var note = NormalizeCustomNote(customNote, bulletItems);
 
         if (note.Length == 0)
             return primary;
@@ -700,9 +747,58 @@ public static class BlueprintEngine
         if (primary.Length == 0)
             return note;
 
-        var glue = separator ?? (primary.Contains('\n', StringComparison.Ordinal) || primary[0] is '-' or '[' ? "\n" : ", ");
+        var glue = separator ?? InferSingleSeparator(primary);
 
         return $"{primary}{glue}{note}";
+    }
+
+    private static string NormalizeCustomNote(string? customNote, bool bulletItems)
+    {
+        if (string.IsNullOrWhiteSpace(customNote))
+            return string.Empty;
+
+        var normalized = customNote.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
+
+        while (normalized.Contains("\n\n\n", StringComparison.Ordinal))
+            normalized = normalized.Replace("\n\n\n", "\n\n", StringComparison.Ordinal);
+
+        if (!bulletItems)
+            return normalized;
+
+        var lines = normalized.Split('\n');
+        StringBuilder builder = new(normalized.Length + (lines.Length * 2));
+
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0)
+                _ = builder.Append('\n');
+
+            var trimmed = lines[i].Trim();
+
+            if (trimmed.Length == 0)
+                continue;
+
+            if (trimmed.StartsWith("- ", StringComparison.Ordinal) || trimmed.StartsWith("* ", StringComparison.Ordinal) || trimmed[0] is '[' or '#')
+                _ = builder.Append(trimmed);
+            else
+                _ = builder.Append("- ").Append(trimmed);
+        }
+
+        return builder.ToString();
+    }
+
+    private static string InferSingleSeparator(string primary)
+    {
+        if (primary.Contains("\n\n", StringComparison.Ordinal) || primary.Contains("\r\n\r\n", StringComparison.Ordinal))
+            return "\n\n";
+
+        if (primary.Contains('\n', StringComparison.Ordinal) || primary[0] is '-' or '[' or '#')
+            return "\n";
+
+        if (primary.StartsWith("**", StringComparison.Ordinal) || primary[^1] is '.' or '!' or '?' or '"')
+            return "\n\n";
+
+        return ", ";
     }
 
     private static (string Rendered, List<(string Key, string Text)> Parts, IReadOnlyList<string> Tokens, IReadOnlySet<string> ValidOptions) CompileMultiCategory(BlueprintCategory category, BlueprintSelection? selection, Dictionary<string, IReadOnlyList<string>> activeTokens)
@@ -748,7 +844,8 @@ public static class BlueprintEngine
 
         var separator = SeparatorOf(category.Separator);
         var joined = pieces.Count == 0 ? string.Empty : string.Join(separator, pieces);
-        var rendered = AppendCustomNote(joined, category.Custom ? selection?.Custom : null, separator);
+        var bulletItems = category.Separator == BlueprintSeparator.Newline && IsBulletCategory(category, joined);
+        var rendered = AppendCustomNote(joined, category.Custom ? selection?.Custom : null, separator, bulletItems);
         List<(string Key, string Text)> joinedParts = [with(groupedParts.Count)];
 
         for (var i = 0; i < groupedParts.Count; i++)

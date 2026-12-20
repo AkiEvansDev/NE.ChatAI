@@ -493,6 +493,48 @@ public static class ChatRecords
         return CountPlayerTurnsRange(chat.Messages, latestAnchor + 1);
     }
 
+    /// <summary>Determines whether <paramref name="scenarioId"/> already has a non-stale active-branch record or visual anchored at <paramref name="messageId"/>.</summary>
+    public static bool HasScenarioOutputAt(Chat chat, string? scenarioId, string? messageId)
+    {
+        ArgumentNullException.ThrowIfNull(chat);
+
+        if (string.IsNullOrWhiteSpace(scenarioId) || string.IsNullOrWhiteSpace(messageId) || chat.Messages.Count == 0 || (chat.Records.Count == 0 && chat.Visuals.Count == 0))
+            return false;
+
+        var trimmed = scenarioId.Trim();
+        Dictionary<string, int> indexById = ChatEditing.IndexMap(chat.Messages);
+
+        if (!indexById.TryGetValue(messageId, out var targetAnchor))
+            return false;
+
+        for (var i = 0; i < chat.Records.Count; i++)
+        {
+            ChatRecord record = chat.Records[i];
+
+            if (!record.Stale
+                && string.Equals(record.Scenario, trimmed, StringComparison.Ordinal)
+                && TryResolveActiveAnchor(record, indexById, chat.Messages, out var anchorIndex, out _)
+                && anchorIndex == targetAnchor)
+            {
+                return true;
+            }
+        }
+
+        for (var i = 0; i < chat.Visuals.Count; i++)
+        {
+            ChatVisual visual = chat.Visuals[i];
+
+            if (string.Equals(visual.Scenario, trimmed, StringComparison.Ordinal)
+                && string.Equals(visual.After, messageId, StringComparison.Ordinal)
+                && ChatVisuals.IsActive(visual, chat.Messages))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Finds the latest active-branch record written by <paramref name="scenarioId"/> along <paramref name="messages"/>, or <c>null</c> when none stands on the branch.</summary>
     public static ChatRecord? LatestScenarioRecord(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ChatRecord> records, string? scenarioId)
     {

@@ -85,32 +85,23 @@ internal static class ProfileView
         );
 
     public static UIDialog CreatePreviewDialog()
-    {
-        CodeInputComponent code = SettingsEditors.StyleMacroCode(new CodeInputComponent())
-            .SetAppearance(UIInputAppearance.Ghost)
-            .SetWrapLines(true)
-            .SetStatusBar(false)
-            .SetLineNumbers(true)
-            .SetShowSearchButton()
-            .SetCompletions(false)
-            .SetIsReadOnly(true)
-            .SetHeight(UILayoutLength.Fill())
-            .SetVerticalAlignment(UIAlignment.Stretch)
-            .BindValue<ShellController>(static x => x.ProfilePreview);
-
-        return UIDialogs.Fill(
+        => UIDialogs.Fill(
             ShellController.ProfilePreviewDialogKey,
             "chatai.profile.preview",
-            code,
-            width: UIColumnWidth.Wide,
-            trailing:
-            [
-                UIIconButtons.Copy()
-                    .SetSize(UISize.Small)
-                    .InteractOn(EventNames.Click, CopyToClipboardEffect.ValueOf(code))
-            ]
+            SettingsEditors.StyleMacroCode(new CodeInputComponent())
+                .SetAppearance(UIInputAppearance.Ghost)
+                .SetWrapLines(true)
+                .SetStatusBar(false)
+                .SetLineNumbers(true)
+                .SetShowSearchButton()
+                .SetCopyable()
+                .SetCompletions(false)
+                .SetIsReadOnly(true)
+                .SetHeight(UILayoutLength.Fill())
+                .SetVerticalAlignment(UIAlignment.Stretch)
+                .BindValue<ShellController>(static x => x.ProfilePreview),
+            width: UIColumnWidth.Wide
         );
-    }
 
     private static ContainerComponent CreateStartHead()
         => new ContainerComponent()

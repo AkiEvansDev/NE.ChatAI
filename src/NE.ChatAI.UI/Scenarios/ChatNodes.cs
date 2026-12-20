@@ -1127,7 +1127,7 @@ internal sealed class ModelCallNode : IGraphNodeAsync
             throw new UINodeFailureException($"The connection '{profile.Connection.Name}' has no model selected.");
 
         BuiltPrompt built = await scope.Clients.BuildPromptWithFallbackAsync(spec, profile.Connection, effectiveFormat, resolvedContext.Length, samplers.ReplyLength, backend, model, cancellationToken).ConfigureAwait(false);
-        SeedChoice seed = Seeds.Pick(samplers.Seed, scope.Chat.Seed, regenerate: false);
+        SeedChoice seed = Seeds.Pick(samplers.Seed, scope.Chat.Seed, regenerate: scope.BypassGates);
         var genKey = $"ne_{Guid.NewGuid():N}";
         var thinkingFlag = profile.ResolveThinking(continuingDraft, overrideThinking);
         BackendGenerateRequest request = new()

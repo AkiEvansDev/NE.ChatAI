@@ -392,6 +392,7 @@ internal sealed partial class ChatController : ShellController
         _liveKind = null;
         _askedId = null;
         _editingRecordId = null;
+        _refreshingRecordId = null;
         _streamingRecords.Clear();
         _infoMessageId = null;
         _draftGenerationId = null;
@@ -865,6 +866,7 @@ internal sealed partial class ChatController : ShellController
         _liveKind = null;
         _askedId = null;
         _editingRecordId = null;
+        _refreshingRecordId = null;
         _streamingRecords.Clear();
         _infoMessageId = null;
         _draftGenerationId = null;
@@ -897,6 +899,7 @@ internal sealed partial class ChatController : ShellController
         _liveKind = null;
         _askedId = null;
         _editingRecordId = null;
+        _refreshingRecordId = null;
         _streamingRecords.Clear();
         _infoMessageId = null;
         _draftGenerationId = null;
@@ -1594,6 +1597,10 @@ internal sealed partial class ChatController : ShellController
             if (job.Kind == ReplyKind.Message)
             {
                 List<StoredDocument<Scenario>> beforeReply = await CandidatesForAsync(ScenarioTriggerKind.BeforeReply, generation.Token).ConfigureAwait(false);
+                var tailMessageId = job.Chat.Messages.Count > 0 ? job.Chat.Messages[^1].Id : null;
+
+                if (tailMessageId is not null)
+                    _ = beforeReply.RemoveAll(candidate => ChatRecords.HasScenarioOutputAt(job.Chat, candidate.Id, tailMessageId));
 
                 if (beforeReply.Count > 0)
                 {

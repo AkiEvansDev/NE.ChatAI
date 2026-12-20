@@ -166,8 +166,7 @@ internal static class PictureFields
                 UIMenuItems.Delete(ShellController.GalleryDeleteAction)
             ])
             .OnItemClick(ShellController.GalleryReplaceAction, new OpenPickerEffect(replacePicker))
-            .OnItemClick(ShellController.GalleryCopyAction, CopyToClipboardEffect.ValueOf(captionText))
-            .OnItemClick(ShellController.GalleryCopyAction, new ShowNotificationEffect("chatai.copied", UIColorStyle.Success))
+            .OnItemClick(ShellController.GalleryCopyAction, CopyToClipboardEffect.ValueOf(captionText).WithNotification())
             .OnItemClick(actionCommand, UIAction.ArgCurrentItemKey("action"), UIAction.ArgParent<GalleryItem>("imageId", static x => x.Id));
 
         ImageComponent image = new ImageComponent()

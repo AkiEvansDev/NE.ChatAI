@@ -389,7 +389,7 @@ internal static class SettingsEditors
             .BindValue(value)
             .OnChange(nameof(SettingsController.SaveAsync), UIAction.Arg("kind", kind));
 
-    // CodeInputComponent defaults to Ghost; Filled matches adjacent form fields, while expanded modal editors revert to Ghost.
+    // Expanded modal editors switch to Ghost inside the wide dialog while inline fields stay Filled.
     public static CodeInputComponent MacroInput(string? title, int rows, bool lineNumbers = false, bool expandable = false)
     {
         CodeInputComponent input = StyleMacroCode(new CodeInputComponent())
@@ -608,10 +608,8 @@ internal static class SettingsEditors
                             UIIconButtons.Edit()
                                 .SetSize(UISize.Small)
                                 .OnClick(nameof(SettingsController.AskEditSecret), UIAction.ArgCurrentItemKey("secretId")),
-                            UIIconButtons.Copy()
-                                .SetSize(UISize.Small)
-                                .InteractOn(EventNames.Click, CopyToClipboardEffect.ValueOf(slugText))
-                                .InteractOn(EventNames.Click, new ShowNotificationEffect("chatai.copied", UIColorStyle.Success)),
+                            UIIconButtons.CopyValue(slugText)
+                                .SetSize(UISize.Small),
                             UIIconButtons.Delete()
                                 .SetSize(UISize.Small)
                                 .BindVisibility<SecretItem>(static x => x.DeleteVisibility, UIBindingScope.Relative)

@@ -485,6 +485,7 @@ internal sealed class BlueprintView : ShellView, IUIViewDefinition
                 .SetRow(1, UIGridUnit.Star())
                 .AddRow(UIGridUnit.Auto())
                 .AddChild(SettingsEditors.MacroInput("chatai.blueprint.markdown.field", 20, lineNumbers: true)
+                    .SetCopyable()
                     .SetHeight(UILayoutLength.Fill())
                     .SetVerticalAlignment(UIAlignment.Stretch)
                     .BindValue<BlueprintController>(static x => x.MarkdownDraft)
