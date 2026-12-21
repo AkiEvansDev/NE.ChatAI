@@ -1,7 +1,7 @@
 <Project>
 
   <PropertyGroup>
-    <NEStandardVersion>2.22.2</NEStandardVersion>
+    <NEStandardVersion>2.22.3</NEStandardVersion>
   </PropertyGroup>
 
   <ItemGroup>
