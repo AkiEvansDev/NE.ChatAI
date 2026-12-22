@@ -1,9 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
-using System.IO.Compression;
-using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
@@ -32,7 +29,7 @@ internal sealed record PluginOperationResult(bool Succeeded, PluginStatus? Plugi
 internal sealed record PluginUpdateCheckResult(int UpdatesAvailable, int FailedCount);
 
 /// <summary>Loads, installs, hot-updates, toggles, and uninstalls scenario plugins under <c>data/plugins/</c> and rebuilds <see cref="Catalog"/> live.</summary>
-internal sealed class PluginManager : IDisposable
+internal sealed partial class PluginManager : IDisposable
 {
     public const string HttpClientName = "NE.ChatAI.Plugins";
     public const long MaxArchiveBytes = 64 * 1024 * 1024;
@@ -40,11 +37,11 @@ internal sealed class PluginManager : IDisposable
     private const long MaxManifestBytes = 256 * 1024;
 
     private const string PluginsFolderName = "plugins";
-    private const string ManifestFileName = "plugin.json";
+    internal const string ManifestFileName = "plugin.json";
     private const string StateFileName = "plugins.json";
 
     private readonly DataFolder _data;
-    private readonly IHttpClientFactory _httpClients;
+    private readonly PluginGitHubClient _github;
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _mutationGate = new(1, 1);
     private readonly Lock _stateLock = new();
@@ -72,7 +69,7 @@ internal sealed class PluginManager : IDisposable
         ArgumentNullException.ThrowIfNull(time);
 
         _data = data;
-        _httpClients = httpClients;
+        _github = new PluginGitHubClient(httpClients);
         _time = time;
 
         InitializeFromDisk();
@@ -420,488 +417,6 @@ internal sealed class PluginManager : IDisposable
         return new PluginStatus(record, nodes, error);
     }
 
-    public async Task<PluginOperationResult> InstallAsync(string repositoryInput, CancellationToken cancellationToken)
-    {
-        if (PluginCoordinates.NormalizeRepository(repositoryInput) is not string repository)
-            return new PluginOperationResult(false, Error: PluginErrorKind.InvalidRepository);
-
-        await _mutationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-        try
-        {
-            return await InstallOrUpdateFromGitHubCoreAsync(repository, expectedPluginId: null, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _ = _mutationGate.Release();
-        }
-    }
-
-    private async Task<PluginOperationResult> InstallOrUpdateFromGitHubCoreAsync(string repository, string? expectedPluginId, CancellationToken cancellationToken)
-    {
-        (GitHubReleaseInfo? release, PluginErrorKind releaseError, var errorDetail) = await FetchLatestReleaseAsync(repository, cancellationToken).ConfigureAwait(false);
-
-        if (release is null)
-            return new PluginOperationResult(false, Error: releaseError, Detail: errorDetail);
-
-        if (release.ZipAssetUrl is null)
-            return new PluginOperationResult(false, Error: PluginErrorKind.AssetMissing, Detail: ".zip");
-
-        PluginManifest? externalManifest = null;
-
-        if (release.ManifestAssetUrl is not null)
-        {
-            (var manifestBytes, PluginErrorKind dlErr, var dlDetail) = await DownloadBytesAsync(release.ManifestAssetUrl, MaxManifestBytes, cancellationToken).ConfigureAwait(false);
-
-            if (manifestBytes is null)
-                return new PluginOperationResult(false, Error: dlErr, Detail: dlDetail);
-
-            externalManifest = DeserializeManifest(manifestBytes);
-
-            if (externalManifest is null)
-                return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: ManifestFileName);
-        }
-
-        (var archiveBytes, PluginErrorKind zipErr, var zipDetail) = await DownloadBytesAsync(release.ZipAssetUrl, MaxArchiveBytes, cancellationToken).ConfigureAwait(false);
-
-        if (archiveBytes is null)
-            return new PluginOperationResult(false, Error: zipErr, Detail: zipDetail);
-
-        using MemoryStream archiveStream = new(archiveBytes, writable: false);
-
-        return await InstallArchiveCoreAsync(repository, archiveStream, release.TagName, externalManifest, expectedPluginId, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task<(GitHubReleaseInfo? Release, PluginErrorKind Error, string? Detail)> FetchLatestReleaseAsync(string repository, CancellationToken cancellationToken)
-    {
-        HttpClient client = CreateGitHubClient();
-        using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
-
-        try
-        {
-            using HttpResponseMessage response = await client.GetAsync(new Uri($"repos/{repository}/releases/latest", UriKind.Relative), timeoutCts.Token).ConfigureAwait(false);
-
-            if (response.StatusCode == HttpStatusCode.NotFound)
-                return await FetchFirstNonDraftReleaseAsync(client, repository, timeoutCts.Token).ConfigureAwait(false);
-
-            if (!response.IsSuccessStatusCode)
-                return (null, PluginErrorKind.NetworkFailed, $"HTTP {(int)response.StatusCode}");
-
-            Stream body = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
-
-            await using (body.ConfigureAwait(false))
-            {
-                using JsonDocument doc = await JsonDocument.ParseAsync(body, cancellationToken: timeoutCts.Token).ConfigureAwait(false);
-
-                return ParseReleaseElement(doc.RootElement);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            return (null, PluginErrorKind.NetworkFailed, exception.Message);
-        }
-    }
-
-    private HttpClient CreateGitHubClient()
-    {
-        HttpClient client = _httpClients.CreateClient(HttpClientName);
-        client.BaseAddress ??= new Uri("https://api.github.com/");
-
-        if (client.DefaultRequestHeaders.UserAgent.Count == 0)
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("NE.ChatAI/1.0");
-
-        if (client.DefaultRequestHeaders.Accept.Count == 0)
-            client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-
-        return client;
-    }
-
-    private static async Task<(GitHubReleaseInfo? Release, PluginErrorKind Error, string? Detail)> FetchFirstNonDraftReleaseAsync(HttpClient client, string repository, CancellationToken cancellationToken)
-    {
-        using HttpResponseMessage listResponse = await client.GetAsync(new Uri($"repos/{repository}/releases?per_page=6", UriKind.Relative), cancellationToken).ConfigureAwait(false);
-
-        if (listResponse.StatusCode == HttpStatusCode.NotFound)
-            return (null, PluginErrorKind.ReleaseNotFound, repository);
-
-        if (!listResponse.IsSuccessStatusCode)
-            return (null, PluginErrorKind.NetworkFailed, $"HTTP {(int)listResponse.StatusCode}");
-
-        Stream body = await listResponse.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-
-        await using (body.ConfigureAwait(false))
-        {
-            using JsonDocument doc = await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken).ConfigureAwait(false);
-
-            if (doc.RootElement.ValueKind == JsonValueKind.Array)
-            {
-                foreach (JsonElement item in doc.RootElement.EnumerateArray())
-                {
-                    if (item.TryGetProperty("draft", out JsonElement draftProp) && draftProp.ValueKind == JsonValueKind.True)
-                        continue;
-
-                    return ParseReleaseElement(item);
-                }
-            }
-        }
-
-        return (null, PluginErrorKind.ReleaseNotFound, repository);
-    }
-
-    private static (GitHubReleaseInfo? Release, PluginErrorKind Error, string? Detail) ParseReleaseElement(JsonElement release)
-    {
-        var tagName = release.TryGetProperty("tag_name", out JsonElement tagProp) && tagProp.ValueKind == JsonValueKind.String
-            ? tagProp.GetString() ?? string.Empty
-            : string.Empty;
-
-        Uri? zipUrl = null;
-        Uri? manifestUrl = null;
-
-        if (release.TryGetProperty("assets", out JsonElement assets) && assets.ValueKind == JsonValueKind.Array)
-        {
-            foreach (JsonElement asset in assets.EnumerateArray())
-            {
-                var name = asset.TryGetProperty("name", out JsonElement nameProp) && nameProp.ValueKind == JsonValueKind.String
-                    ? nameProp.GetString()
-                    : null;
-                var urlText = asset.TryGetProperty("browser_download_url", out JsonElement urlProp) && urlProp.ValueKind == JsonValueKind.String
-                    ? urlProp.GetString()
-                    : null;
-
-                if (string.IsNullOrWhiteSpace(name) || !Uri.TryCreate(urlText, UriKind.Absolute, out Uri? assetUri))
-                    continue;
-
-                if (name.Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase))
-                    manifestUrl = assetUri;
-                else if (zipUrl is null && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                    zipUrl = assetUri;
-            }
-        }
-
-        return (new GitHubReleaseInfo(tagName, zipUrl, manifestUrl), PluginErrorKind.None, null);
-    }
-
-    private async Task<(byte[]? Bytes, PluginErrorKind Error, string? Detail)> DownloadBytesAsync(Uri url, long maxBytes, CancellationToken cancellationToken)
-    {
-        HttpClient client = CreateGitHubClient();
-        using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(60));
-
-        try
-        {
-            using HttpResponseMessage response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
-
-            if (!response.IsSuccessStatusCode)
-                return (null, PluginErrorKind.NetworkFailed, $"HTTP {(int)response.StatusCode}");
-
-            if (response.Content.Headers.ContentLength is long length && length > maxBytes)
-                return (null, PluginErrorKind.ManifestInvalid, $"Plugin download exceeds the {FormatLimit(maxBytes)} limit.");
-
-            Stream stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
-
-            await using (stream.ConfigureAwait(false))
-            {
-                using MemoryStream buffer = new();
-                var chunk = new byte[16384];
-                long total = 0;
-
-                while (true)
-                {
-                    var read = await stream.ReadAsync(chunk, timeoutCts.Token).ConfigureAwait(false);
-
-                    if (read == 0)
-                        break;
-
-                    total += read;
-
-                    if (total > maxBytes)
-                        return (null, PluginErrorKind.ManifestInvalid, $"Plugin download exceeds the {FormatLimit(maxBytes)} limit.");
-
-                    await buffer.WriteAsync(chunk.AsMemory(0, read), timeoutCts.Token).ConfigureAwait(false);
-                }
-
-                return (buffer.ToArray(), PluginErrorKind.None, null);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            return (null, PluginErrorKind.NetworkFailed, exception.Message);
-        }
-    }
-
-    private static string FormatLimit(long maxBytes)
-        => maxBytes >= 1024 * 1024
-            ? string.Create(CultureInfo.InvariantCulture, $"{maxBytes / (1024 * 1024)} MB")
-            : string.Create(CultureInfo.InvariantCulture, $"{maxBytes / 1024} KB");
-
-    private async Task<PluginOperationResult> InstallArchiveCoreAsync(string repository, Stream archiveStream, string? fallbackTagVersion, PluginManifest? externalManifest, string? expectedPluginId, CancellationToken cancellationToken)
-    {
-        var stagingRoot = Path.Combine(PluginsRoot(), ".staging-" + Guid.CreateVersion7().ToString("N", CultureInfo.InvariantCulture));
-        _ = Directory.CreateDirectory(stagingRoot);
-
-        try
-        {
-            ExtractArchiveSafely(archiveStream, stagingRoot);
-            var packageRoot = UnwrapSingleRootFolder(stagingRoot);
-            PluginManifest? manifest = ReadPackageManifest(packageRoot) ?? externalManifest;
-
-            if (manifest is null)
-                return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: ManifestFileName);
-
-            var pluginId = manifest.Id.Trim();
-
-            if (!Slug.IsValidId(pluginId))
-                return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: "id");
-
-            if (expectedPluginId is not null && !string.Equals(pluginId, expectedPluginId, StringComparison.Ordinal))
-                return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: $"Expected '{expectedPluginId}', got '{pluginId}'.");
-
-            if (string.IsNullOrWhiteSpace(manifest.Name))
-                return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: "name");
-
-            var version = PluginCoordinates.NormalizeVersion(!string.IsNullOrWhiteSpace(manifest.Version) ? manifest.Version : fallbackTagVersion);
-
-            if (string.IsNullOrWhiteSpace(version))
-                return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: "version");
-
-            var entryAssembly = manifest.EntryAssembly.Trim();
-
-            if (!IsSafeDllFileName(entryAssembly))
-                return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: "entryAssembly");
-
-            if (!IsCompatibleWithHost(manifest.MinAppVersion))
-                return new PluginOperationResult(false, Error: PluginErrorKind.VersionIncompatible, Detail: manifest.MinAppVersion);
-
-            HashSet<string> keysExcludingSelf;
-
-            lock (_stateLock)
-                keysExcludingSelf = CollectActiveKeysExceptLocked(pluginId);
-
-            (LoadedPluginHandle? verifiedHandle, PluginErrorKind verifyError, var verifyDetail) = TryLoadPlugin(pluginId, version, packageRoot, entryAssembly, keysExcludingSelf);
-
-            if (verifiedHandle is null)
-                return new PluginOperationResult(false, Error: verifyError, Detail: verifyDetail);
-
-            verifiedHandle.Context.Unload();
-
-            var targetDir = VersionDirectoryOf(pluginId, version);
-            _ = Directory.CreateDirectory(PluginDirectoryOf(pluginId));
-
-            if (Directory.Exists(targetDir))
-                DeleteDirectoryClearingReadOnly(targetDir);
-
-            Directory.Move(packageRoot, targetDir);
-
-            PluginStatus status;
-            List<InstalledPluginRecord> snapshotToPersist;
-            UINodeCatalog updatedCatalog;
-            string? oldVersionToDelete = null;
-
-            lock (_stateLock)
-            {
-                var existingIndex = FindRecordIndex(_records, pluginId);
-                InstalledPluginRecord? previous = existingIndex >= 0 ? _records[existingIndex] : null;
-
-                if (previous is not null && !string.Equals(PluginCoordinates.VersionFolderName(previous.InstalledVersion), PluginCoordinates.VersionFolderName(version), StringComparison.Ordinal))
-                    oldVersionToDelete = VersionDirectoryOf(pluginId, previous.InstalledVersion);
-
-                var latestVersion = previous?.LatestVersion is string knownLatest && PluginCoordinates.CompareVersions(knownLatest, version) > 0
-                    ? knownLatest
-                    : version;
-
-                InstalledPluginRecord updated = new()
-                {
-                    Id = pluginId,
-                    Name = manifest.Name.Trim(),
-                    Description = string.IsNullOrWhiteSpace(manifest.Description) ? null : manifest.Description.Trim(),
-                    Author = string.IsNullOrWhiteSpace(manifest.Author) ? null : manifest.Author.Trim(),
-                    Repository = PluginCoordinates.NormalizeRepository(manifest.Repository) ?? repository,
-                    InstalledVersion = version,
-                    LatestVersion = latestVersion,
-                    EntryAssembly = entryAssembly,
-                    Tags = PluginCoordinates.NormalizeTags(manifest.Tags),
-                    Enabled = previous?.Enabled ?? true,
-                    InstalledAt = previous?.InstalledAt ?? _time.GetUtcNow()
-                };
-
-                if (existingIndex >= 0)
-                    _records[existingIndex] = updated;
-                else
-                    _records.Add(updated);
-
-                UnloadHandleLocked(pluginId);
-                RebuildCatalogLocked();
-                updatedCatalog = _catalog;
-                status = BuildStatusLocked(updated);
-                snapshotToPersist = [.. _records];
-            }
-
-            if (oldVersionToDelete is not null && Directory.Exists(oldVersionToDelete))
-                TryDeleteDirectory(oldVersionToDelete);
-
-            await WriteStateFileAsync(snapshotToPersist, cancellationToken).ConfigureAwait(false);
-            CatalogChanged?.Invoke(updatedCatalog);
-
-            return new PluginOperationResult(true, status);
-        }
-        catch (InvalidDataException exception)
-        {
-            return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: exception.Message);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return new PluginOperationResult(false, Error: PluginErrorKind.ManifestInvalid, Detail: exception.Message);
-        }
-        finally
-        {
-            if (Directory.Exists(stagingRoot))
-                TryDeleteDirectory(stagingRoot);
-        }
-    }
-
-    private static void ExtractArchiveSafely(Stream archiveStream, string destinationDirectory)
-    {
-        using ZipArchive archive = new(archiveStream, ZipArchiveMode.Read, leaveOpen: true);
-        var rootFull = Path.GetFullPath(destinationDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var buffer = new byte[16384];
-        long extractedBytes = 0;
-
-        for (var i = 0; i < archive.Entries.Count; i++)
-        {
-            ZipArchiveEntry entry = archive.Entries[i];
-
-            if (string.IsNullOrEmpty(entry.FullName))
-                continue;
-
-            var targetPath = Path.GetFullPath(Path.Combine(destinationDirectory, entry.FullName));
-
-            if (!targetPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Archive contains an entry outside the target directory.");
-
-            if (entry.FullName[^1] is '/' or '\\')
-            {
-                _ = Directory.CreateDirectory(targetPath);
-                continue;
-            }
-
-            if (entry.Length > MaxExtractedBytes - extractedBytes)
-                throw new InvalidDataException("Extracted plugin files exceed the size limit.");
-
-            _ = Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-            using Stream source = entry.Open();
-            using FileStream target = File.Create(targetPath);
-
-            while (true)
-            {
-                var read = source.Read(buffer, 0, buffer.Length);
-
-                if (read == 0)
-                    break;
-
-                extractedBytes += read;
-
-                if (extractedBytes > MaxExtractedBytes)
-                    throw new InvalidDataException("Extracted plugin files exceed the size limit.");
-
-                target.Write(buffer, 0, read);
-            }
-        }
-    }
-
-    private static string UnwrapSingleRootFolder(string stagingRoot)
-    {
-        if (File.Exists(Path.Combine(stagingRoot, ManifestFileName)))
-            return stagingRoot;
-
-        var files = Directory.GetFiles(stagingRoot);
-        var dirs = Directory.GetDirectories(stagingRoot);
-
-        return files.Length == 0 && dirs.Length == 1 ? dirs[0] : stagingRoot;
-    }
-
-    private static bool IsSafeDllFileName(string name)
-        => name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-            && name.Length > 4
-            && name.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar, ':']) < 0
-            && !name.Contains("..", StringComparison.Ordinal);
-
-    private static bool IsCompatibleWithHost(string? minAppVersion)
-    {
-        if (string.IsNullOrWhiteSpace(minAppVersion))
-            return true;
-
-        Version? hostVersion = typeof(PluginManager).Assembly.GetName().Version;
-
-        if (hostVersion is null or { Major: 1, Minor: 0, Build: 0, Revision: 0 })
-            return true;
-
-        var hostString = $"{hostVersion.Major}.{Math.Max(0, hostVersion.Minor)}.{Math.Max(0, hostVersion.Build)}";
-
-        return PluginCoordinates.CompareVersions(hostString, minAppVersion) >= 0;
-    }
-
-    private HashSet<string> CollectActiveKeysExceptLocked(string excludedPluginId)
-    {
-        HashSet<string> keys = new(ScenarioCatalog.BuiltInKeys, StringComparer.Ordinal);
-
-        foreach ((var id, LoadedPluginHandle handle) in _loaded)
-        {
-            if (string.Equals(id, excludedPluginId, StringComparison.Ordinal))
-                continue;
-
-            for (var i = 0; i < handle.Nodes.Count; i++)
-                _ = keys.Add(handle.Nodes[i].Summary.Key);
-        }
-
-        return keys;
-    }
-
-    private static int FindRecordIndex(List<InstalledPluginRecord> records, string pluginId)
-    {
-        for (var i = 0; i < records.Count; i++)
-        {
-            if (string.Equals(records[i].Id, pluginId, StringComparison.Ordinal))
-                return i;
-        }
-
-        return -1;
-    }
-
-    private static void DeleteDirectoryClearingReadOnly(string directory)
-    {
-        foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
-        {
-            FileAttributes attrs = File.GetAttributes(file);
-
-            if ((attrs & FileAttributes.ReadOnly) != 0)
-                File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
-        }
-
-        Directory.Delete(directory, recursive: true);
-    }
-
-    private static void TryDeleteDirectory(string directory)
-    {
-        try
-        {
-            DeleteDirectoryClearingReadOnly(directory);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
-
     private Task WriteStateFileAsync(IReadOnlyList<InstalledPluginRecord> records, CancellationToken cancellationToken)
     {
         _ = Directory.CreateDirectory(PluginsRoot());
@@ -912,25 +427,6 @@ internal sealed class PluginManager : IDisposable
         };
 
         return AtomicFile.WriteAsync(StateFilePath(), JsonSerializer.SerializeToUtf8Bytes(doc, DocumentJson.Options), cancellationToken);
-    }
-
-    internal async Task<PluginOperationResult> InstallArchiveAsync(string repository, Stream archiveStream, string? fallbackTagVersion, PluginManifest? externalManifest, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(archiveStream);
-
-        if (PluginCoordinates.NormalizeRepository(repository) is not string normalizedRepo)
-            return new PluginOperationResult(false, Error: PluginErrorKind.InvalidRepository);
-
-        await _mutationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-        try
-        {
-            return await InstallArchiveCoreAsync(normalizedRepo, archiveStream, fallbackTagVersion, externalManifest, expectedPluginId: null, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _ = _mutationGate.Release();
-        }
     }
 
     public async Task<PluginUpdateCheckResult> CheckUpdatesAsync(CancellationToken cancellationToken)
@@ -949,7 +445,7 @@ internal sealed class PluginManager : IDisposable
         for (var i = 0; i < snapshot.Count; i++)
         {
             InstalledPluginRecord item = snapshot[i];
-            (GitHubReleaseInfo? release, _, _) = await FetchLatestReleaseAsync(item.Repository, cancellationToken).ConfigureAwait(false);
+            (GitHubReleaseInfo? release, _, _) = await _github.FetchLatestReleaseAsync(item.Repository, cancellationToken).ConfigureAwait(false);
 
             if (release is null)
             {
@@ -961,7 +457,7 @@ internal sealed class PluginManager : IDisposable
 
             if (release.ManifestAssetUrl is not null)
             {
-                (var manifestBytes, _, _) = await DownloadBytesAsync(release.ManifestAssetUrl, MaxManifestBytes, cancellationToken).ConfigureAwait(false);
+                (var manifestBytes, _, _) = await _github.DownloadBytesAsync(release.ManifestAssetUrl, MaxManifestBytes, cancellationToken).ConfigureAwait(false);
 
                 if (manifestBytes is not null && DeserializeManifest(manifestBytes) is { Version: { Length: > 0 } manifestVer })
                     candidateVersion = PluginCoordinates.NormalizeVersion(manifestVer);
@@ -1162,6 +658,4 @@ internal sealed class PluginManager : IDisposable
             return result;
         }
     }
-
-    private sealed record GitHubReleaseInfo(string TagName, Uri? ZipAssetUrl, Uri? ManifestAssetUrl);
 }

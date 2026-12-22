@@ -149,3 +149,33 @@ internal sealed record ScenarioCuePool(IReadOnlyList<ScenarioCue> Cues)
     public override string ToString()
         => $"{Cues.Count} cues";
 }
+
+/// <summary>Staged mutations produced by one scenario run, ready to apply onto a <see cref="Chat"/>.</summary>
+internal sealed record ScenarioDelta(IReadOnlyList<ChatRecord> Records, IReadOnlyList<GenerationRecord> Generations, string? Draft = null, string? DraftGenerationId = null, bool DraftContinued = false, IReadOnlyList<ChatVisual>? Visuals = null)
+{
+    public static ScenarioDelta Empty { get; } = new([], []);
+
+    public Chat ApplyTo(Chat chat)
+    {
+        ArgumentNullException.ThrowIfNull(chat);
+
+        var hasRecords = Records.Count > 0;
+        var hasVisuals = Visuals is { Count: > 0 };
+        var hasGenerations = Generations.Count > 0;
+
+        if (!hasRecords && !hasVisuals && !hasGenerations)
+            return chat;
+
+        Chat updated = chat;
+
+        if (hasRecords)
+            updated = ChatRecords.PutMany(updated, Records, Generations);
+
+        if (hasVisuals)
+            updated = ChatVisuals.PutMany(updated, Visuals!, hasRecords ? [] : Generations);
+        else if (!hasRecords && hasGenerations)
+            updated = ChatRecords.PutMany(updated, [], Generations);
+
+        return updated;
+    }
+}
