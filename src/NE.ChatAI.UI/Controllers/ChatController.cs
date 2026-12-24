@@ -27,6 +27,7 @@ internal sealed partial class ChatController : ShellController
     public const string StageSplitterId = "chatai-stage-splitter";
     public const int WindowSize = 30;
     public const int MaxWindowSize = WindowSize * 2;
+    public const double StreamingEndReserve = 200;
 
     public static readonly UIResponsive<UIGridPlacement> FullChatPlacement = UIResponsive<UIGridPlacement>.Create(new UIGridPlacement(1, 1, 24, 3), xl: new UIGridPlacement(1, 1, 24, 1));
     public static readonly UIResponsive<UIGridPlacement> SplitChatPlacement = UIResponsive<UIGridPlacement>.Create(new UIGridPlacement(1, 3, 24, 1), xl: new UIGridPlacement(12, 1, 13, 1));
@@ -101,6 +102,9 @@ internal sealed partial class ChatController : ShellController
 
     [RecursiveMember]
     public partial UIVisibility FeedVisibility { get; set; } = UIVisibility.Visible;
+
+    [RecursiveMember]
+    public partial UIResponsive<double> FeedEndReserve { get; set; } = 0;
 
     [RecursiveMember]
     public partial UIVisibility ChatLoadingVisibility { get; set; } = UIVisibility.Collapsed;
@@ -243,6 +247,7 @@ internal sealed partial class ChatController : ShellController
         _editingId = null;
         _editingNew = false;
         _liveKind = null;
+        SyncFeedEndReserve();
         _askedId = null;
         _editingRecordId = null;
         _refreshingRecordId = null;
@@ -289,6 +294,9 @@ internal sealed partial class ChatController : ShellController
 
         return _openVersion;
     }
+
+    private void SyncFeedEndReserve()
+        => FeedEndReserve = Messages.Live is not null ? StreamingEndReserve : 0;
 
     private async Task LoadOpenedChatAsync(string chatId, long version, TaskCompletionSource done, CancellationToken lifetime)
     {
@@ -732,6 +740,7 @@ internal sealed partial class ChatController : ShellController
         RefreshVisuals();
         ShowCards();
         Messages.Attach(static () => [], ItemOf);
+        SyncFeedEndReserve();
         ShowLastActions();
         RefreshLoadedStatistics();
     }
@@ -781,6 +790,7 @@ internal sealed partial class ChatController : ShellController
         EmptyFeed = new UIPhrase("chatai.chat.empty");
 
         Messages.Attach(() => _chat?.Messages ?? [], ItemOf, PrepareWindowIndexMap);
+        SyncFeedEndReserve();
         await Messages.LoadWindowAsync(new UIItemWindowRequest(UIItemAnchor.End, WindowSize), cancellationToken).ConfigureAwait(false);
         ShowLastActions();
         RefreshLoadedStatistics();

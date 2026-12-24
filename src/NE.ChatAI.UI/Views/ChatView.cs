@@ -127,7 +127,7 @@ internal sealed class ChatView : ShellView, IUIViewDefinition
             .SetMaxWindowSize(ChatController.MaxWindowSize)
             .SetLoadingLook(UIItemsLoadingLook.Indicator)
             .AnchorToEnd(smooth: true)
-            .SetEndReserve(200)
+            .BindEndReserve<ChatController>(static x => x.FeedEndReserve)
             .SetSpacing(12)
             .SetPadding(UIResponsive<UIThickness>.Create(UIThickness.Symmetric(12, 12), xl: UIThickness.Symmetric(16, 12)))
             .SetHeight(UILayoutLength.Fill())

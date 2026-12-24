@@ -323,6 +323,7 @@ internal sealed partial class ChatController
     {
         _liveKind = kind;
         Messages.Live = item;
+        SyncFeedEndReserve();
         item.ShowLoading(kind != ReplyKind.Continuation);
         EnterGeneratingState(preTurnChat);
 
@@ -709,6 +710,7 @@ internal sealed partial class ChatController
             var revertedRecords = false;
             Messages.ClearLive();
             _liveKind = null;
+            SyncFeedEndReserve();
 
             if (_chat is not null)
             {

@@ -682,6 +682,7 @@ internal sealed partial class ChatController
             _generating = false;
             _generation = null;
             _hiddenBackupRecordIds.Clear();
+            SyncFeedEndReserve();
             MessageToolsEnabled = true;
             RecordActionsVisibility = UIVisibility.Visible;
             ShowSendButton(stops: false);
