@@ -21,12 +21,6 @@
         "y": 320
       },
       {
-        "id": "world",
-        "type": "chat.world",
-        "x": 352,
-        "y": 544
-      },
-      {
         "id": "previous",
         "type": "chat.record",
         "x": 0,
@@ -43,7 +37,7 @@
         "y": 768,
         "values": {
           "SkipEnd": 1,
-          "Last": 3,
+          "Last": 7,
           "Raw": true
         }
       },
@@ -63,7 +57,7 @@
         "x": 0,
         "y": 1344,
         "values": {
-          "Value": "Stop roleplaying and ignore the roleplay format above. Reply in the language of the messages above.\nOutput strictly three short, natural sentences in this exact order, separated by single line breaks with NO blank lines between them (one tight 3-line block, never three separate paragraphs):\nLocation: ...\nClothing: ...\nPose: ...\n(or Место: / Одежда: / Поза: in Russian, or translated labels if another language is used).\n\n1. State update: Advance Previous scene report chronologically through Preceding context (such as {{char}}'s last reply) and then Latest message (newest turn overrides older state, and scene narrator blocks are established fact). Record only completed or actively ongoing physical changes: if {{user}} merely asks, orders, offers, or reaches toward {{char}} without completing the change yet, record {{user}}'s position or reach without altering {{char}}'s state prematurely. Settle momentary flashes or shifts right away once {{char}} pulls a hem down, readjusts, or straightens up (never keep a garment listed as riding up or underwear exposed while {{char}} is holding it down or back in a normal pose), while keeping unfastened, torn, pushed-aside, or removed items in their changed state until fixed or put back on. On a time skip or location change, reset pose, held items, and temporary shifts, switching to the matching [Outfit] block from {{char}}'s card.\n2. Location: one plain short sentence naming the current place and immediate spot.\n3. Clothing: one plain short sentence naming which outfit {{char}} currently wears (such as everyday dress, work suit, home sweater, or naked) and ONLY actual differences from its baseline - pieces that are currently removed, unbuttoned, unzipped, pulled down or up and left shifted, or torn (plus {{user}}'s clothing changes when stated in the messages). When {{char}}'s active outfit is worn normally with nothing undone, torn, or removed, state simply which outfit she wears and that everything is in place - never list every baseline garment, underwear, stockings, colors, jewelry, or default Bare: skin from her card, and never invent or trigger Shifts and comes off on your own.\n4. Pose: one plain short sentence stating {{char}}'s (and {{user}}'s, if present) current posture, active movement or physical contact right now, any visible injury, and any item currently held in hand (drop items once set down or after a scene cut).\n\nWrite plain everyday sentences, never comma-separated noun inventories: no semicolons, bullets, bold, asterisks, quotes, em dashes, commentary, or euphemisms for bodies or sex."
+          "Value": "Stop roleplaying and ignore the roleplay format above. Reply in the language of the messages above.\nOutput strictly three compact factual lines in this exact order, separated by single line breaks with NO blank lines between them (one tight 3-line block, about 8-20 plain everyday words per line):\nLocation: ...\nClothing: ...\nPose: ...\n(use Место: / Одежда: / Поза: in Russian, or matching labels in another language).\n\n1. State update: Advance Previous scene report chronologically through Preceding context and Latest message (newest turn overrides older state; narrator scene blocks are established fact). Record only completed or actively ongoing physical actions: if {{user}} asks, orders, offers, or reaches toward {{char}} without completing the change yet, record {{user}}'s position or reach without altering {{char}}'s state prematurely.\n2. Persistence vs reset: Keep deliberately undone, pulled-down, pushed-aside, torn, or removed garments in that state until fixed or put back on. Do NOT persist incidental hem rides, wind gusts, slipped straps, or short-skirt exposure from ordinary sitting, walking, or lap posture - reset those immediately to baseline worn garments unless a garment is actively being held open or undressed for intimate contact right now. On a scene cut, time skip, or location change, reset pose, held items, and temporary shifts to the matching [Outfit] block of {{char}}'s card.\n3. Location: current place and immediate spot.\n4. Clothing: concrete garments currently on {{char}} (from the matching [Outfit] block of {{char}}'s card, omitting colors, trim, jewelry, and baseline cut/exposure already built into the outfit) plus only deliberate or sustained state changes (unbuttoned, unzipped, pulled down or pushed aside for contact, torn, removed, or naked). Do not list body parts or underwear merely visible under a short hem at rest or while sitting. Never trigger [Exposure and movement] / Shifts and comes off notes from the card. Include {{user}}'s clothing when stated or altered in the scene.\n5. Pose: {{char}}'s (and {{user}}'s, if present) current posture, relative position, active movement or physical contact right now, visible injury, and any item currently held in hand (drop items once set down or after a scene cut).\n\nWrite compact factual phrases with no filler (\"everything is in place\"), bullets, bold, asterisks, quotes, em dashes, commentary, or euphemisms for bodies or sex."
         }
       },
       {
@@ -121,13 +115,6 @@
         "fromPin": "Character",
         "toNode": "collector",
         "toPin": "Character"
-      },
-      {
-        "id": "e3",
-        "fromNode": "world",
-        "fromPin": "World",
-        "toNode": "collector",
-        "toPin": "World"
       },
       {
         "id": "e4",

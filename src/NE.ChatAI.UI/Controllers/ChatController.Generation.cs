@@ -100,7 +100,7 @@ internal sealed partial class ChatController
         if (beforeJob is not null)
         {
             Context.Runtime.Start(lifetime => SendAfterScenariosAsync(beforeJob, lifetime));
-            return UICommandResult.Ok();
+            return UICommandResult.Ok([new ScrollEffect(FeedId, ScrollPosition.End)]);
         }
 
         if (job is null)
@@ -108,7 +108,7 @@ internal sealed partial class ChatController
 
         Context.Runtime.Start(lifetime => GenerateAsync(job, lifetime));
 
-        return UICommandResult.Ok();
+        return UICommandResult.Ok([new ScrollEffect(FeedId, ScrollPosition.End)]);
     }
 
     private async Task<(ActiveProfile? Profile, UICommandResult? Refusal)> ReplyProfileAsync(CancellationToken cancellationToken)

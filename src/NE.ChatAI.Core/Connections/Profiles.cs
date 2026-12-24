@@ -279,8 +279,10 @@ public static class Profiles
             return values.TryGetProperty("Value", out JsonElement prompt)
                 && prompt.ValueKind == JsonValueKind.String
                 && prompt.GetString() is { } text
-                && (text.Contains("ignore hypothetical [Exposure and movement]", StringComparison.Ordinal)
-                    || text.Contains("Output strictly three compact telegraphic lines", StringComparison.Ordinal));
+                && (text.Contains("Never trigger [Exposure and movement] / Shifts and comes off notes from the card unless", StringComparison.Ordinal)
+                    || text.Contains("ignore hypothetical [Exposure and movement]", StringComparison.Ordinal)
+                    || text.Contains("Output strictly three compact telegraphic lines", StringComparison.Ordinal)
+                    || text.Contains("Output strictly three short, natural sentences", StringComparison.Ordinal));
         }
 
         return false;
