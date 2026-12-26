@@ -170,31 +170,16 @@ internal abstract partial class ShellController
                 TagFilter = keptFilter;
         }
 
-        HashSet<string> keptOptions = [with(StringComparer.Ordinal), .. knownTags];
-
-        for (var i = TagFilterOptions.Count - 1; i >= 0; i--)
-        {
-            if (!keptOptions.Contains(TagFilterOptions[i].Id))
-                _ = TagFilterOptions.Remove(TagFilterOptions[i].Id);
-        }
-
-        for (var i = 0; i < knownTags.Count; i++)
-        {
-            var tag = knownTags[i];
-
-            if (TagFilterOptions.TryGet(tag, out OptionItem? existing))
+        TagFilterOptions.Sync(
+            knownTags,
+            static tag => tag,
+            tag => TagBadges.OptionOf(tag, _tagColors),
+            (existing, tag) =>
             {
                 existing.BadgeTitle = tag;
                 existing.BadgeColor = _tagColors.TryGetValue(tag, out UIThemeColor color) ? color : null;
-
-                if (!string.Equals(TagFilterOptions[i].Id, tag, StringComparison.Ordinal))
-                    _ = TagFilterOptions.Move(tag, i);
             }
-            else
-            {
-                TagFilterOptions.Insert(i, TagBadges.OptionOf(tag, _tagColors));
-            }
-        }
+        );
     }
 
     /// <summary>The three card lists.</summary>
@@ -223,42 +208,23 @@ internal abstract partial class ShellController
 
     private static void SyncCardRows<TCard>(RecursiveCollection<CardRow> rows, List<StoredDocument<TCard>> shown, Func<string, string?> avatarOf, IReadOnlyList<TagStyle> tagStyles, IReadOnlyDictionary<string, UIThemeColor> tagColors, string? activeId)
         where TCard : Card
-    {
-        HashSet<string> kept = [with(StringComparer.Ordinal)];
-
-        for (var i = 0; i < shown.Count; i++)
-            _ = kept.Add(shown[i].Id);
-
-        for (var i = rows.Count - 1; i >= 0; i--)
-        {
-            if (!kept.Contains(rows[i].Id))
-                _ = rows.Remove(rows[i].Id);
-        }
-
-        for (var i = 0; i < shown.Count; i++)
-        {
-            StoredDocument<TCard> stored = shown[i];
-            var avatar = avatarOf(stored.Id);
-            UIVisibility activeVisibility = activeId is not null && stored.Id == activeId ? UIVisibility.Visible : UIVisibility.Collapsed;
-
-            if (rows.TryGet(stored.Id, out CardRow? existing))
+        => rows.Sync(
+            shown,
+            static stored => stored.Id,
+            stored =>
+            {
+                CardRow added = RowOf(stored.Id, stored.Document, avatarOf(stored.Id), tagStyles, tagColors);
+                added.ActiveVisibility = activeId is not null && stored.Id == activeId ? UIVisibility.Visible : UIVisibility.Collapsed;
+                return added;
+            },
+            (existing, stored) =>
             {
                 existing.Name = stored.Document.Name;
-                existing.Avatar = avatar;
-                existing.ActiveVisibility = activeVisibility;
+                existing.Avatar = avatarOf(stored.Id);
+                existing.ActiveVisibility = activeId is not null && stored.Id == activeId ? UIVisibility.Visible : UIVisibility.Collapsed;
                 TagBadges.Fill(existing.Tags, stored.Document.Tags, tagStyles, tagColors);
-
-                if (!string.Equals(rows[i].Id, stored.Id, StringComparison.Ordinal))
-                    _ = rows.Move(stored.Id, i);
             }
-            else
-            {
-                CardRow added = RowOf(stored.Id, stored.Document, avatar, tagStyles, tagColors);
-                added.ActiveVisibility = activeVisibility;
-                rows.Insert(i, added);
-            }
-        }
-    }
+        );
 
     /// <summary>A card's row: its picture, its name, its tags in their colours.</summary>
     private static CardRow RowOf(string id, Card card, string? avatar, IReadOnlyList<TagStyle> tagStyles, IReadOnlyDictionary<string, UIThemeColor> tagColors)
@@ -378,52 +344,46 @@ internal abstract partial class ShellController
 
     private void SyncChatEntries(List<ChatSummary> chats)
     {
-        HashSet<string> kept = [with(StringComparer.Ordinal)];
+        Dictionary<string, ResolvedChatBlueprint?>? resolvedProfiles = chats.Exists(static chat => chat.LastIsGreeting && chat.ProfileId is not null)
+            ? [with(StringComparer.Ordinal)]
+            : null;
 
-        for (var i = 0; i < chats.Count; i++)
-            _ = kept.Add(chats[i].Id);
-
-        for (var i = ChatEntries.Count - 1; i >= 0; i--)
+        (UIPhrase Title, UIPhrase Description, UIVisibility DescriptionVisibility, UIVisibility ActiveVisibility) Describe(ChatSummary chat)
         {
-            if (!kept.Contains(ChatEntries[i].Id))
-                _ = ChatEntries.Remove(ChatEntries[i].Id);
-        }
-
-        Dictionary<string, ResolvedChatBlueprint?>? resolvedProfiles = null;
-
-        for (var i = 0; i < chats.Count; i++)
-        {
-            ChatSummary chat = chats[i];
             UIPhrase title = EntryTitle(chat);
             var effectiveName = !string.IsNullOrWhiteSpace(chat.ProfileName) ? chat.ProfileName : chat.CharacterName;
-            resolvedProfiles ??= chat.LastIsGreeting && chat.ProfileId is not null ? [with(StringComparer.Ordinal)] : null;
             var preview = Preview(chat.LastText, chat.LastIsGreeting, chat.CharacterId, chat.PersonaId, effectiveName, chat.ProfileId, resolvedProfiles);
-            UIPhrase description = UIPhrase.Text(preview);
             UIVisibility descriptionVisibility = preview.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
             UIVisibility activeVisibility = chat.Id == OpenChatId ? UIVisibility.Visible : UIVisibility.Collapsed;
 
-            if (ChatEntries.TryGet(chat.Id, out ChatRow? existing))
-            {
-                existing.Title = title;
-                existing.Description = description;
-                existing.DescriptionVisibility = descriptionVisibility;
-                existing.ActiveVisibility = activeVisibility;
+            return (title, UIPhrase.Text(preview), descriptionVisibility, activeVisibility);
+        }
 
-                if (!string.Equals(ChatEntries[i].Id, chat.Id, StringComparison.Ordinal))
-                    _ = ChatEntries.Move(chat.Id, i);
-            }
-            else
+        ChatEntries.Sync(
+            chats,
+            static chat => chat.Id,
+            chat =>
             {
-                ChatEntries.Insert(i, new ChatRow
+                (UIPhrase title, UIPhrase description, UIVisibility descriptionVisibility, UIVisibility activeVisibility) = Describe(chat);
+
+                return new ChatRow
                 {
                     Id = chat.Id,
                     Title = title,
                     Description = description,
                     DescriptionVisibility = descriptionVisibility,
                     ActiveVisibility = activeVisibility
-                });
+                };
+            },
+            (existing, chat) =>
+            {
+                (UIPhrase title, UIPhrase description, UIVisibility descriptionVisibility, UIVisibility activeVisibility) = Describe(chat);
+                existing.Title = title;
+                existing.Description = description;
+                existing.DescriptionVisibility = descriptionVisibility;
+                existing.ActiveVisibility = activeVisibility;
             }
-        }
+        );
     }
 
     private static UIPhrase EntryTitle(ChatSummary chat)

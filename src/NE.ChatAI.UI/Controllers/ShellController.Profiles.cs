@@ -188,46 +188,42 @@ internal abstract partial class ShellController
         }
 
         RecursiveCollection<ProfileFieldItem> fields = ActiveProfileFields();
-        HashSet<string> keptIds = [with(StringComparer.Ordinal), .. desiredRows.Select(static item => item.Id)];
 
-        for (var i = fields.Count - 1; i >= 0; i--)
+        void ApplyRow(ProfileFieldItem row, (string Id, UIResponsive<UIGridPlacement> Placement, string SectionHeading, BlueprintCategory? Category) desired)
         {
-            if (!keptIds.Contains(fields[i].Id))
-                _ = fields.Remove(fields[i].Id);
-        }
+            row.Placement = desired.Placement;
 
-        for (var i = 0; i < desiredRows.Count; i++)
-        {
-            (var rowId, UIResponsive<UIGridPlacement> placement, var sectionHeading, BlueprintCategory? category) = desiredRows[i];
-            var isNew = !fields.TryGet(rowId, out ProfileFieldItem? row);
-            row ??= new ProfileFieldItem { Id = rowId };
-            row.Placement = placement;
-
-            if (category is null)
+            if (desired.Category is null)
             {
                 row.IsSection = true;
                 row.TemplateKind = ProfileFieldItem.SectionVariant;
-                row.SectionTitle = sectionHeading;
+                row.SectionTitle = desired.SectionHeading;
                 row.RandomVisibility = UIVisibility.Collapsed;
                 row.ParamsVisibility = UIVisibility.Collapsed;
                 row.CustomVisibility = UIVisibility.Collapsed;
                 row.Options.Clear();
                 row.Params.Clear();
-            }
-            else
-            {
-                IReadOnlySet<string> validOptionIds = compiled.ActiveOptions.TryGetValue(category.Key, out IReadOnlySet<string>? set)
-                    ? set
-                    : System.Collections.Frozen.FrozenSet<string>.Empty;
-                BlueprintSelection? selection = LookupProfileSelection(category.Key);
-                PopulateProfileFieldRow(row, category, selection, validOptionIds);
+                return;
             }
 
-            if (isNew)
-                fields.Insert(i, row);
-            else if (!string.Equals(fields[i].Id, rowId, StringComparison.Ordinal))
-                _ = fields.Move(rowId, i);
+            IReadOnlySet<string> validOptionIds = compiled.ActiveOptions.TryGetValue(desired.Category.Key, out IReadOnlySet<string>? set)
+                ? set
+                : System.Collections.Frozen.FrozenSet<string>.Empty;
+            BlueprintSelection? selection = LookupProfileSelection(desired.Category.Key);
+            PopulateProfileFieldRow(row, desired.Category, selection, validOptionIds);
         }
+
+        fields.Sync(
+            desiredRows,
+            static item => item.Id,
+            item =>
+            {
+                ProfileFieldItem created = new() { Id = item.Id };
+                ApplyRow(created, item);
+                return created;
+            },
+            ApplyRow
+        );
 
         _compiledProfileSheet = compiled.Text;
         Blueprint? effectiveBlueprint = bpId is not null || blueprint.IsConfigured ? blueprint : null;
@@ -374,69 +370,32 @@ internal abstract partial class ShellController
             desired.Add((opt.Id, string.IsNullOrWhiteSpace(opt.Label) ? opt.Id : opt.Label, true));
         }
 
-        HashSet<string> kept = [with(StringComparer.Ordinal), .. desired.Select(static item => item.Id)];
-
-        for (var i = target.Count - 1; i >= 0; i--)
-        {
-            if (!kept.Contains(target[i].Id))
-                _ = target.Remove(target[i].Id);
-        }
-
-        for (var i = 0; i < desired.Count; i++)
-        {
-            (var id, var title, var isContent) = desired[i];
-
-            if (target.TryGet(id, out OptionItem? existing))
-            {
-                existing.Title = title;
-
-                if (!string.Equals(target[i].Id, id, StringComparison.Ordinal))
-                    _ = target.Move(id, i);
-            }
-            else
-            {
-                target.Insert(i, new OptionItem { Id = id, Title = title, IsContent = isContent });
-            }
-        }
+        target.Sync(
+            desired,
+            static item => item.Id,
+            static item => new OptionItem { Id = item.Id, Title = item.Title, IsContent = item.IsContent },
+            static (existing, item) => existing.Title = item.Title
+        );
     }
 
     private static void SyncParamItems(RecursiveCollection<ProfileParamItem> target, List<BlueprintOption> options, BlueprintSelection? selection)
-    {
-        HashSet<string> kept = [with(StringComparer.Ordinal), .. options.Select(static opt => opt.Id)];
-
-        for (var i = target.Count - 1; i >= 0; i--)
-        {
-            if (!kept.Contains(target[i].Id))
-                _ = target.Remove(target[i].Id);
-        }
-
-        for (var i = 0; i < options.Count; i++)
-        {
-            BlueprintOption option = options[i];
-            var savedValue = LookupOptionInput(selection, option.Id) ?? option.Default ?? string.Empty;
-            var title = string.IsNullOrWhiteSpace(option.Label) ? option.Id : option.Label;
-
-            if (target.TryGet(option.Id, out ProfileParamItem? existing))
+        => target.Sync(
+            options,
+            static option => option.Id,
+            option => new ProfileParamItem
             {
-                existing.Title = title;
+                Id = option.Id,
+                Title = string.IsNullOrWhiteSpace(option.Label) ? option.Id : option.Label,
+                Placeholder = option.Default ?? string.Empty,
+                Value = LookupOptionInput(selection, option.Id) ?? option.Default ?? string.Empty
+            },
+            (existing, option) =>
+            {
+                existing.Title = string.IsNullOrWhiteSpace(option.Label) ? option.Id : option.Label;
                 existing.Placeholder = option.Default ?? string.Empty;
-                existing.Value = savedValue;
-
-                if (!string.Equals(target[i].Id, option.Id, StringComparison.Ordinal))
-                    _ = target.Move(option.Id, i);
+                existing.Value = LookupOptionInput(selection, option.Id) ?? option.Default ?? string.Empty;
             }
-            else
-            {
-                target.Insert(i, new ProfileParamItem
-                {
-                    Id = option.Id,
-                    Title = title,
-                    Placeholder = option.Default ?? string.Empty,
-                    Value = savedValue
-                });
-            }
-        }
-    }
+        );
 
     private static string? LookupOptionInput(BlueprintSelection? selection, string optionId)
     {

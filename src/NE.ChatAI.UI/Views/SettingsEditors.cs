@@ -406,11 +406,11 @@ internal static class SettingsEditors
             _ = input.SetTitle(title);
 
             if (rows >= 12)
-                _ = input.SetShowSearchButton();
+                _ = input.SetSearchButtonVisibility();
         }
 
         if (expandable)
-            _ = input.SetExpandable(static expand => expand.SetWidth(UIColumnWidth.Wide).SetLineNumbers(true).SetShowSearchButton().SetAppearance(UIInputAppearance.Ghost));
+            _ = input.SetExpandable(static expand => expand.SetWidth(UIColumnWidth.Wide).SetLineNumbers(true).SetSearchButtonVisibility().SetAppearance(UIInputAppearance.Ghost));
 
         return input;
     }

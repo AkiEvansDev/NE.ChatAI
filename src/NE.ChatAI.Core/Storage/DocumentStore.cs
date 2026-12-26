@@ -42,7 +42,7 @@ public sealed class DocumentFormatException : Exception
 /// <summary>File- or folder-backed store for one kind of <see cref="NamedDocument"/> inside <see cref="DataFolder"/>.</summary>
 public sealed class DocumentStore<T> where T : NamedDocument
 {
-    private sealed record CachedDocument(long LastWriteTicks, long Length, T Document);
+    private sealed record CachedEntry(string Id, long LastWriteTicks, long Length, T Document);
 
     private const string Extension = ".json";
 
@@ -53,9 +53,9 @@ public sealed class DocumentStore<T> where T : NamedDocument
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _writes = new(StringComparer.Ordinal);
     private readonly Lock _cacheLock = new();
     private readonly Lock _idReservationLock = new();
-    private readonly Dictionary<string, CachedDocument> _cache = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, LinkedListNode<CachedEntry>> _cache = [with(StringComparer.Ordinal)];
     private readonly Dictionary<string, long> _itemEpochs = [with(StringComparer.Ordinal)];
-    private readonly Queue<string> _cacheOrder = new();
+    private readonly LinkedList<CachedEntry> _cacheOrder = new();
     private readonly HashSet<string> _reservedIds = [with(StringComparer.Ordinal)];
     private long _writeGeneration;
     private long _clearEpoch;
@@ -154,8 +154,16 @@ public sealed class DocumentStore<T> where T : NamedDocument
 
         lock (_cacheLock)
         {
-            if (_cache.TryGetValue(id, out CachedDocument? cached) && cached.LastWriteTicks == lastWriteTicks && cached.Length == length)
-                return cached.Document;
+            if (_cache.TryGetValue(id, out LinkedListNode<CachedEntry>? cachedNode) && cachedNode.Value.LastWriteTicks == lastWriteTicks && cachedNode.Value.Length == length)
+            {
+                if (!ReferenceEquals(cachedNode, _cacheOrder.Last))
+                {
+                    _cacheOrder.Remove(cachedNode);
+                    _cacheOrder.AddLast(cachedNode);
+                }
+
+                return cachedNode.Value.Document;
+            }
         }
 
         var generation = Volatile.Read(ref _writeGeneration);
@@ -187,15 +195,28 @@ public sealed class DocumentStore<T> where T : NamedDocument
         {
             if (_writeGeneration == generation && content.LongLength == length)
             {
-                if (!_cache.ContainsKey(id))
+                CachedEntry entry = new(id, lastWriteTicks, length, document);
+
+                if (_cache.TryGetValue(id, out LinkedListNode<CachedEntry>? existingNode))
                 {
-                    while (_cache.Count >= _maxCachedEntries && _cacheOrder.TryDequeue(out var evicted))
-                        _ = _cache.Remove(evicted);
+                    existingNode.Value = entry;
 
-                    _cacheOrder.Enqueue(id);
+                    if (!ReferenceEquals(existingNode, _cacheOrder.Last))
+                    {
+                        _cacheOrder.Remove(existingNode);
+                        _cacheOrder.AddLast(existingNode);
+                    }
                 }
+                else
+                {
+                    while (_cache.Count >= _maxCachedEntries && _cacheOrder.First is LinkedListNode<CachedEntry> oldest)
+                    {
+                        _cacheOrder.RemoveFirst();
+                        _ = _cache.Remove(oldest.Value.Id);
+                    }
 
-                _cache[id] = new CachedDocument(lastWriteTicks, length, document);
+                    _cache[id] = _cacheOrder.AddLast(entry);
+                }
             }
         }
 
@@ -205,7 +226,13 @@ public sealed class DocumentStore<T> where T : NamedDocument
     private void InvalidateCached(string id)
     {
         lock (_cacheLock)
-            _ = _cache.Remove(id);
+            RemoveCached(id);
+    }
+
+    private void RemoveCached(string id)
+    {
+        if (_cache.Remove(id, out LinkedListNode<CachedEntry>? node))
+            _cacheOrder.Remove(node);
     }
 
     /// <summary>The folder a document keeps its files in (its avatar, its source card); only for a kind kept as folders.</summary>
@@ -286,7 +313,7 @@ public sealed class DocumentStore<T> where T : NamedDocument
             lock (_cacheLock)
             {
                 _ = Interlocked.Increment(ref _writeGeneration);
-                _ = _cache.Remove(id);
+                RemoveCached(id);
                 _itemEpochs[id] = _itemEpochs.GetValueOrDefault(id) + 1;
             }
         }
@@ -358,8 +385,8 @@ public sealed class DocumentStore<T> where T : NamedDocument
                 lock (_cacheLock)
                 {
                     _ = Interlocked.Increment(ref _writeGeneration);
-                    _ = _cache.Remove(id);
-                    _ = _cache.Remove(targetId);
+                    RemoveCached(id);
+                    RemoveCached(targetId);
                     _itemEpochs[id] = _itemEpochs.GetValueOrDefault(id) + 1;
                     _itemEpochs[targetId] = _itemEpochs.GetValueOrDefault(targetId) + 1;
                 }
@@ -404,7 +431,7 @@ public sealed class DocumentStore<T> where T : NamedDocument
             lock (_cacheLock)
             {
                 _ = Interlocked.Increment(ref _writeGeneration);
-                _ = _cache.Remove(id);
+                RemoveCached(id);
                 _itemEpochs[id] = _itemEpochs.GetValueOrDefault(id) + 1;
             }
 

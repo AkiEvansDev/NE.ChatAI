@@ -12,7 +12,7 @@ internal sealed class ChatAIWebStartup : WebStartupBase<ChatAIStartup>
         ArgumentNullException.ThrowIfNull(services);
 
         // Raises the SignalR input/sheet value limit above the 4 MB default for large node graphs and lore cards.
-        _ = services.Configure<WebValueOptions>(options => options.MaxValueSize = PictureFields.MaxBackgroundBytes);
+        _ = services.Configure<UIValueOptions>(options => options.MaxValueSize = PictureFields.MaxBackgroundBytes);
         _ = services.AddSingleton<PinCookieBridge>();
         _ = services.AddSingleton<IPinCookieBridge>(static provider => provider.GetRequiredService<PinCookieBridge>());
         _ = services.AddStandardRenderers();

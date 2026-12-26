@@ -83,31 +83,15 @@ internal static class TagBadges
         ArgumentNullException.ThrowIfNull(colors);
 
         IReadOnlyList<string> ordered = TagCatalog.Order(tags, styles);
-        HashSet<string> kept = [with(StringComparer.Ordinal), .. ordered];
-
-        for (var i = badges.Count - 1; i >= 0; i--)
-        {
-            if (!kept.Contains(badges[i].Id))
-                _ = badges.Remove(badges[i].Id);
-        }
-
-        for (var i = 0; i < ordered.Count; i++)
-        {
-            var tag = ordered[i];
-            UIThemeColor? badgeColor = colors.TryGetValue(tag, out UIThemeColor color) ? color : null;
-
-            if (badges.TryGet(tag, out TagBadge? existing))
+        badges.Sync(
+            ordered,
+            static tag => tag,
+            tag => new TagBadge { Id = tag, Text = tag, Color = colors.TryGetValue(tag, out UIThemeColor color) ? color : null },
+            (existing, tag) =>
             {
                 existing.Text = tag;
-                existing.Color = badgeColor;
-
-                if (!string.Equals(badges[i].Id, tag, StringComparison.Ordinal))
-                    _ = badges.Move(tag, i);
+                existing.Color = colors.TryGetValue(tag, out UIThemeColor color) ? color : null;
             }
-            else
-            {
-                badges.Insert(i, new TagBadge { Id = tag, Text = tag, Color = badgeColor });
-            }
-        }
+        );
     }
 }

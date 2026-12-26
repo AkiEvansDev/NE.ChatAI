@@ -52,7 +52,7 @@ internal sealed partial class SettingsController
         if (string.IsNullOrWhiteSpace(ImportSelectionId))
             return;
 
-        UIUploadSelection selection = await Context.Uploads.GetSelectionAsync(Context.Handle, ImportSelectionId, cancellationToken).ConfigureAwait(false);
+        UIUploadSelection selection = await Context.Uploads.GetSelectionAsync(ImportSelectionId, cancellationToken).ConfigureAwait(false);
 
         ImportSelectionId = null;
         ImportResults.Clear();
@@ -90,7 +90,7 @@ internal sealed partial class SettingsController
 
     private async Task<bool> ImportFileAsync(UIUploadFile file, CancellationToken cancellationToken)
     {
-        UIUploadedFile opened = await Context.Uploads.OpenAsync(Context.Handle, file.FileId, cancellationToken: cancellationToken).ConfigureAwait(false);
+        UIUploadedFile opened = await Context.Uploads.OpenAsync(file.FileId, cancellationToken: cancellationToken).ConfigureAwait(false);
 
         await using (opened.ConfigureAwait(false))
         {

@@ -78,71 +78,35 @@ internal abstract partial class ShellController
     }
 
     private void RefreshCardTagOptions(IReadOnlyList<KnownTag> known, Dictionary<string, UIThemeColor> colors)
-    {
-        HashSet<string> kept = [with(StringComparer.Ordinal)];
-
-        for (var i = 0; i < known.Count; i++)
-            _ = kept.Add(known[i].Name);
-
-        for (var i = CardTagOptions.Count - 1; i >= 0; i--)
-        {
-            if (!kept.Contains(CardTagOptions[i].Id))
-                _ = CardTagOptions.Remove(CardTagOptions[i].Id);
-        }
-
-        for (var i = 0; i < known.Count; i++)
-        {
-            var name = known[i].Name;
-
-            if (CardTagOptions.TryGet(name, out OptionItem? existing))
+        => CardTagOptions.Sync(
+            known,
+            static item => item.Name,
+            item => TagBadges.OptionOf(item.Name, colors),
+            (existing, item) =>
             {
-                existing.BadgeTitle = name;
-                existing.BadgeColor = colors.TryGetValue(name, out UIThemeColor color) ? color : null;
-
-                if (!string.Equals(CardTagOptions[i].Id, name, StringComparison.Ordinal))
-                    _ = CardTagOptions.Move(name, i);
+                existing.BadgeTitle = item.Name;
+                existing.BadgeColor = colors.TryGetValue(item.Name, out UIThemeColor color) ? color : null;
             }
-            else
-            {
-                CardTagOptions.Insert(i, TagBadges.OptionOf(name, colors));
-            }
-        }
-    }
+        );
 
     private void SyncAllTags(IReadOnlyList<KnownTag> known, Dictionary<string, UIThemeColor> colors)
-    {
-        HashSet<string> kept = [with(StringComparer.Ordinal)];
-
-        for (var i = 0; i < known.Count; i++)
-            _ = kept.Add(known[i].Name);
-
-        for (var i = AllTags.Count - 1; i >= 0; i--)
-        {
-            if (!kept.Contains(AllTags[i].Id))
-                _ = AllTags.Remove(AllTags[i].Id);
-        }
-
-        for (var i = 0; i < known.Count; i++)
-        {
-            var name = known[i].Name;
-            var count = known[i].Count.ToString(CultureInfo.InvariantCulture);
-            UIThemeColor? badgeColor = colors.TryGetValue(name, out UIThemeColor color) ? color : null;
-
-            if (AllTags.TryGet(name, out TagRow? existing))
+        => AllTags.Sync(
+            known,
+            static item => item.Name,
+            item => new TagRow
             {
-                existing.Name = name;
-                existing.Color = badgeColor;
-                existing.Count = count;
-
-                if (!string.Equals(AllTags[i].Id, name, StringComparison.Ordinal))
-                    _ = AllTags.Move(name, i);
-            }
-            else
+                Id = item.Name,
+                Name = item.Name,
+                Color = colors.TryGetValue(item.Name, out UIThemeColor color) ? color : null,
+                Count = item.Count.ToString(CultureInfo.InvariantCulture)
+            },
+            (existing, item) =>
             {
-                AllTags.Insert(i, new TagRow { Id = name, Name = name, Color = badgeColor, Count = count });
+                existing.Name = item.Name;
+                existing.Color = colors.TryGetValue(item.Name, out UIThemeColor color) ? color : null;
+                existing.Count = item.Count.ToString(CultureInfo.InvariantCulture);
             }
-        }
-    }
+        );
 
     [UICommand]
     public async Task SaveTagsAsync(CancellationToken cancellationToken)

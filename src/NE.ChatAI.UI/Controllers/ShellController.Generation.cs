@@ -178,7 +178,7 @@ internal abstract partial class ShellController
             ordered.Add((stored.Id, stored.Document.Name.Length > 0 ? stored.Document.Name : stored.Id, customGroup));
         }
 
-        SyncOptions(options, ordered, kept);
+        SyncOptions(options, ordered);
     }
 
     protected static void FillModels(RecursiveCollection<OptionItem> options, IReadOnlyList<BackendModel> models, string? currentModel)
@@ -215,35 +215,20 @@ internal abstract partial class ShellController
                 ordered.Add((id, id, null));
         }
 
-        SyncOptions(options, ordered, kept);
+        SyncOptions(options, ordered);
     }
 
-    private static void SyncOptions(RecursiveCollection<OptionItem> options, List<(string Id, string Title, string? Group)> ordered, HashSet<string> kept)
-    {
-        for (var i = options.Count - 1; i >= 0; i--)
-        {
-            if (!kept.Contains(options[i].Id))
-                _ = options.Remove(options[i].Id);
-        }
-
-        for (var i = 0; i < ordered.Count; i++)
-        {
-            (var id, var title, var group) = ordered[i];
-
-            if (options.TryGet(id, out OptionItem? existing))
+    private static void SyncOptions(RecursiveCollection<OptionItem> options, List<(string Id, string Title, string? Group)> ordered)
+        => options.Sync(
+            ordered,
+            static item => item.Id,
+            static item => new OptionItem { Id = item.Id, Title = item.Title, Group = item.Group, IsContent = true },
+            static (existing, item) =>
             {
-                existing.Title = title;
-                existing.Group = group;
-
-                if (!string.Equals(options[i].Id, id, StringComparison.Ordinal))
-                    _ = options.Move(id, i);
+                existing.Title = item.Title;
+                existing.Group = item.Group;
             }
-            else
-            {
-                options.Insert(i, new OptionItem { Id = id, Title = title, Group = group, IsContent = true });
-            }
-        }
-    }
+        );
 
     private void Show(ActiveProfile? profile)
     {

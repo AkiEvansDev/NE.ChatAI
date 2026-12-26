@@ -93,7 +93,7 @@ internal static class ProfileView
                 .SetWrapLines(true)
                 .SetStatusBar(false)
                 .SetLineNumbers(true)
-                .SetShowSearchButton()
+                .SetSearchButtonVisibility()
                 .SetCopyable()
                 .SetCompletions(false)
                 .SetIsReadOnly(true)

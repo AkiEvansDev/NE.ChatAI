@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Threading;
@@ -83,71 +82,43 @@ internal sealed partial class PluginsController : ShellController
     private void RefreshPlugins()
     {
         IReadOnlyList<PluginStatus> snapshot = PluginsManager.List();
-        HashSet<string> keep = new(snapshot.Count, StringComparer.Ordinal);
-
-        for (var i = 0; i < snapshot.Count; i++)
-            _ = keep.Add(snapshot[i].Record.Id);
-
-        for (var i = Plugins.Count - 1; i >= 0; i--)
-        {
-            if (!keep.Contains(Plugins[i].Id))
-                _ = Plugins.Remove(Plugins[i].Id);
-        }
-
-        for (var i = 0; i < snapshot.Count; i++)
-        {
-            PluginStatus status = snapshot[i];
-            InstalledPluginRecord record = status.Record;
-            var description = record.Description ?? string.Empty;
-            UIPhrase? nodesLine = FormatNodesLine(status.Nodes);
-            var loadError = status.LoadError ?? string.Empty;
-            var hasUpdate = status.HasUpdate;
-            var latestVersion = record.LatestVersion ?? record.InstalledVersion;
-            var versionText = $"v{record.InstalledVersion}";
-
-            if (Plugins.TryGet(record.Id, out PluginItem? row))
+        Plugins.Sync(
+            snapshot,
+            static status => status.Record.Id,
+            static status =>
             {
-                row.Name = record.Name;
-                row.VersionText = versionText;
-                row.Repository = record.Repository;
-                row.RepositoryUrl = $"https://github.com/{record.Repository}";
-                row.Description = description;
-                row.DescriptionVisibility = description.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
-                row.NodesLine = nodesLine;
-                row.NodesVisibility = nodesLine is not null ? UIVisibility.Visible : UIVisibility.Collapsed;
-                row.LoadError = loadError;
-                row.ErrorVisibility = loadError.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
-                row.UpdateTitle = hasUpdate ? UIPhrase.Of("chatai.plugins.update-to", ("version", latestVersion)) : null;
-                row.UpdateVisibility = hasUpdate ? UIVisibility.Visible : UIVisibility.Collapsed;
-                row.Enabled = record.Enabled;
-                SyncBadges(row.Badges, versionText, record.Tags);
+                PluginItem created = new() { Id = status.Record.Id };
+                ApplyPluginStatus(created, status);
+                return created;
+            },
+            static (row, status) => ApplyPluginStatus(row, status)
+        );
+    }
 
-                if (Plugins[i].Id != record.Id)
-                    _ = Plugins.Move(record.Id, i);
-            }
-            else
-            {
-                PluginItem created = new()
-                {
-                    Id = record.Id,
-                    Name = record.Name,
-                    VersionText = versionText,
-                    Repository = record.Repository,
-                    RepositoryUrl = $"https://github.com/{record.Repository}",
-                    Description = description,
-                    DescriptionVisibility = description.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed,
-                    NodesLine = nodesLine,
-                    NodesVisibility = nodesLine is not null ? UIVisibility.Visible : UIVisibility.Collapsed,
-                    LoadError = loadError,
-                    ErrorVisibility = loadError.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed,
-                    UpdateTitle = hasUpdate ? UIPhrase.Of("chatai.plugins.update-to", ("version", latestVersion)) : null,
-                    UpdateVisibility = hasUpdate ? UIVisibility.Visible : UIVisibility.Collapsed,
-                    Enabled = record.Enabled
-                };
-                SyncBadges(created.Badges, versionText, record.Tags);
-                Plugins.Insert(i, created);
-            }
-        }
+    private static void ApplyPluginStatus(PluginItem row, PluginStatus status)
+    {
+        InstalledPluginRecord record = status.Record;
+        var description = record.Description ?? string.Empty;
+        UIPhrase? nodesLine = FormatNodesLine(status.Nodes);
+        var loadError = status.LoadError ?? string.Empty;
+        var hasUpdate = status.HasUpdate;
+        var latestVersion = record.LatestVersion ?? record.InstalledVersion;
+        var versionText = $"v{record.InstalledVersion}";
+
+        row.Name = record.Name;
+        row.VersionText = versionText;
+        row.Repository = record.Repository;
+        row.RepositoryUrl = $"https://github.com/{record.Repository}";
+        row.Description = description;
+        row.DescriptionVisibility = description.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
+        row.NodesLine = nodesLine;
+        row.NodesVisibility = nodesLine is not null ? UIVisibility.Visible : UIVisibility.Collapsed;
+        row.LoadError = loadError;
+        row.ErrorVisibility = loadError.Length > 0 ? UIVisibility.Visible : UIVisibility.Collapsed;
+        row.UpdateTitle = hasUpdate ? UIPhrase.Of("chatai.plugins.update-to", ("version", latestVersion)) : null;
+        row.UpdateVisibility = hasUpdate ? UIVisibility.Visible : UIVisibility.Collapsed;
+        row.Enabled = record.Enabled;
+        SyncBadges(row.Badges, versionText, record.Tags);
     }
 
     private static UIPhrase? FormatNodesLine(IReadOnlyList<PluginNodeSummary> nodes)
@@ -170,46 +141,30 @@ internal sealed partial class PluginsController : ShellController
 
     private static void SyncBadges(RecursiveCollection<BadgeItem> badges, string versionText, IReadOnlyList<string> tags)
     {
-        HashSet<string> keep = new(1 + tags.Count, StringComparer.Ordinal) { "__version" };
-
-        for (var i = 0; i < tags.Count; i++)
-            _ = keep.Add($"tag:{tags[i]}");
-
-        for (var i = badges.Count - 1; i >= 0; i--)
-        {
-            if (!keep.Contains(badges[i].Id))
-                _ = badges.Remove(badges[i].Id);
-        }
-
-        UpsertBadge(badges, 0, "__version", versionText, null);
+        List<(string Id, string Title, UIThemeColor? Color)> desired = [with(1 + tags.Count), ("__version", versionText, null)];
 
         for (var i = 0; i < tags.Count; i++)
         {
             var tag = tags[i];
-            UpsertBadge(badges, i + 1, $"tag:{tag}", tag, TagColorOf(tag));
-        }
-    }
-
-    private static void UpsertBadge(RecursiveCollection<BadgeItem> badges, int index, string id, string title, UIThemeColor? color)
-    {
-        if (badges.TryGet(id, out BadgeItem? existing))
-        {
-            existing.BadgeTitle = title;
-            existing.BadgeColor = color;
-
-            if (badges[index].Id != id)
-                _ = badges.Move(id, index);
-
-            return;
+            desired.Add(($"tag:{tag}", tag, TagColorOf(tag)));
         }
 
-        badges.Insert(index, new BadgeItem
-        {
-            Id = id,
-            IsContent = true,
-            BadgeTitle = title,
-            BadgeColor = color
-        });
+        badges.Sync(
+            desired,
+            static item => item.Id,
+            static item => new BadgeItem
+            {
+                Id = item.Id,
+                IsContent = true,
+                BadgeTitle = item.Title,
+                BadgeColor = item.Color
+            },
+            static (existing, item) =>
+            {
+                existing.BadgeTitle = item.Title;
+                existing.BadgeColor = item.Color;
+            }
+        );
     }
 
     private static UIThemeColor TagColorOf(string tag)

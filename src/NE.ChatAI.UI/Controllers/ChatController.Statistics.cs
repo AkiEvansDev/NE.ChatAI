@@ -220,12 +220,11 @@ internal sealed partial class ChatController
 
     private void BuildChatStatistics(bool resetWindow = false)
     {
-        StatisticsSummary.Clear();
-        LatestContextShares.Clear();
-        TurnChartRows.Clear();
-
         if (_chat is null)
         {
+            StatisticsSummary.Clear();
+            LatestContextShares.Clear();
+            TurnChartRows.Clear();
             LatestContextTitle = null;
             LatestContextTotal = null;
             StatisticsRangeVisibility = UIVisibility.Collapsed;
@@ -241,6 +240,9 @@ internal sealed partial class ChatController
 
         if (calls.Count == 0)
         {
+            StatisticsSummary.Clear();
+            LatestContextShares.Clear();
+            TurnChartRows.Clear();
             LatestContextTitle = null;
             LatestContextTotal = null;
             StatisticsRangeVisibility = UIVisibility.Collapsed;
@@ -282,9 +284,12 @@ internal sealed partial class ChatController
         var canCollapse = calls.Count > ChatStatistics.MaxChartPoints;
         var overview = canCollapse && StatisticsRange == OverviewRange;
         IReadOnlyList<GenerationCallSummary> chartCalls = overview ? ChatStatistics.CollapseIntoIntervals(calls) : calls;
+        List<TurnChartItem> turnRows = [with(chartCalls.Count)];
 
         foreach (GenerationCallSummary chartCall in chartCalls)
-            TurnChartRows.Add(ToTurnRow(chartCall, compact));
+            turnRows.Add(ToTurnRow(chartCall, compact));
+
+        TurnChartRows.Sync(turnRows);
 
         if (canCollapse)
         {
@@ -306,12 +311,17 @@ internal sealed partial class ChatController
             TurnChartWindow = null;
         }
 
-        StatisticsSummary.Add(UIDetails.Row("calls", "chatai.stats.calls", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", calls.Count))));
-        StatisticsSummary.Add(UIDetails.Row("counts", "chatai.stats.counts", CountsPhrase(exactCount, approximateCount)));
-        StatisticsSummary.Add(UIDetails.Row("tokens", "chatai.stats.tokens.total", UIPhrase.Of("chatai.stats.tokens.pair", ("prompt", totalPromptTokens), ("reply", totalReplyTokens))));
+        List<KeyValueActionItem> summaryRows =
+        [
+            UIDetails.Row("calls", "chatai.stats.calls", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", calls.Count))),
+            UIDetails.Row("counts", "chatai.stats.counts", CountsPhrase(exactCount, approximateCount)),
+            UIDetails.Row("tokens", "chatai.stats.tokens.total", UIPhrase.Of("chatai.stats.tokens.pair", ("prompt", totalPromptTokens), ("reply", totalReplyTokens)))
+        ];
 
         if (speedTokens > 0 && speedSeconds > 0)
-            StatisticsSummary.Add(UIDetails.Row("speed", "chatai.stats.speed.average", UIPhrase.Of("chatai.stats.speed.value", ("speed", Math.Round(speedTokens / speedSeconds, 1)))));
+            summaryRows.Add(UIDetails.Row("speed", "chatai.stats.speed.average", UIPhrase.Of("chatai.stats.speed.value", ("speed", Math.Round(speedTokens / speedSeconds, 1)))));
+
+        StatisticsSummary.Sync(summaryRows);
 
         GenerationCallSummary latest = ChatStatistics.LatestDialogueCall(calls) ?? calls[^1];
         IReadOnlyList<BlockShare> shares = compact
@@ -401,10 +411,16 @@ internal sealed partial class ChatController
                 : UIPhrase.Of("chatai.stats.counts.mixed", ("exact", exact), ("approximate", approximate));
 
     private static void FillShares(RecursiveCollection<ContextShareItem> target, IReadOnlyList<BlockShare> shares)
-    {
-        foreach (BlockShare share in shares)
-            target.Add(new ContextShareItem { Id = share.Block, BlockKey = BlockPhraseKey(share.Block), Tokens = share.Tokens });
-    }
+        => target.Sync(
+            shares,
+            static share => share.Block,
+            static share => new ContextShareItem { Id = share.Block, BlockKey = BlockPhraseKey(share.Block), Tokens = share.Tokens },
+            static (existing, share) =>
+            {
+                existing.BlockKey = BlockPhraseKey(share.Block);
+                existing.Tokens = share.Tokens;
+            }
+        );
 
     /// <summary>The localization key for one block of the prompt or the reply.</summary>
     public static string BlockPhraseKey(string block)
@@ -457,44 +473,46 @@ internal sealed partial class ChatController
 
     private void BuildMessageInfo(MessageGenerationSummary summary, DocumentListing<ConnectionProfile> connections)
     {
-        MessageInfoDetails.Clear();
-        MessageInfoSamplers.Clear();
-
         RefreshMessageInfoShares(summary);
         MessageInfoContextTotal = summary.ContextLength > 0 ? summary.ContextLength : null;
         MessageInfoContextTitle = summary.ContextLength > 0
             ? UIPhrase.Of("chatai.stats.context.call", ("used", summary.TotalTokens), ("context", summary.ContextLength), ("counts", ShortCountsPhrase(summary.Counts)))
             : UIPhrase.Of("chatai.stats.context.call.unbounded", ("used", summary.TotalTokens), ("counts", ShortCountsPhrase(summary.Counts)));
 
-        MessageInfoDetails.Add(UIDetails.Row("counts", "chatai.stats.counts", CountsPhrase(summary.Counts == TokenCounts.Exact ? 1 : 0, summary.Counts == TokenCounts.Approximate ? 1 : 0)));
-        MessageInfoDetails.Add(UIDetails.Row("prompt", "chatai.stats.prompt", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", summary.PromptTokenCount))));
-        MessageInfoDetails.Add(UIDetails.Row("reply", "chatai.stats.reply", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", summary.ReplyTokens))));
+        List<KeyValueActionItem> details =
+        [
+            UIDetails.Row("counts", "chatai.stats.counts", CountsPhrase(summary.Counts == TokenCounts.Exact ? 1 : 0, summary.Counts == TokenCounts.Approximate ? 1 : 0)),
+            UIDetails.Row("prompt", "chatai.stats.prompt", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", summary.PromptTokenCount))),
+            UIDetails.Row("reply", "chatai.stats.reply", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", summary.ReplyTokens)))
+        ];
 
         if (summary.Continuations.Count > 0)
-            MessageInfoDetails.Add(UIDetails.Row("continuations", "chatai.stats.continuations", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", summary.Continuations.Count))));
+            details.Add(UIDetails.Row("continuations", "chatai.stats.continuations", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", summary.Continuations.Count))));
 
         if (summary.PromptSeconds is double ttft)
         {
-            MessageInfoDetails.Add(UIDetails.Row("ttft", "chatai.stats.ttft", FormatSecondsAndSpeed(ttft, summary.PromptTokensPerSecond)));
+            details.Add(UIDetails.Row("ttft", "chatai.stats.ttft", FormatSecondsAndSpeed(ttft, summary.PromptTokensPerSecond)));
 
             if (summary.GenerationSeconds is double genSeconds)
-                MessageInfoDetails.Add(UIDetails.Row("generation", "chatai.stats.generation", FormatSecondsAndSpeed(genSeconds, summary.TokensPerSecond)));
+                details.Add(UIDetails.Row("generation", "chatai.stats.generation", FormatSecondsAndSpeed(genSeconds, summary.TokensPerSecond)));
 
-            MessageInfoDetails.Add(UIDetails.Row("duration", "chatai.stats.duration", UIPhrase.Of("chatai.stats.seconds", ("seconds", Math.Round(summary.Seconds, 2)))));
+            details.Add(UIDetails.Row("duration", "chatai.stats.duration", UIPhrase.Of("chatai.stats.seconds", ("seconds", Math.Round(summary.Seconds, 2)))));
         }
         else
         {
-            MessageInfoDetails.Add(UIDetails.Row("duration", "chatai.stats.duration", FormatSecondsAndSpeed(summary.Seconds, summary.TokensPerSecond)));
+            details.Add(UIDetails.Row("duration", "chatai.stats.duration", FormatSecondsAndSpeed(summary.Seconds, summary.TokensPerSecond)));
         }
 
         if (!string.IsNullOrWhiteSpace(summary.Model))
-            MessageInfoDetails.Add(UIDetails.Row("model", "chatai.stats.model", UIPhrase.Text(ShortModelName(summary.Model))));
+            details.Add(UIDetails.Row("model", "chatai.stats.model", UIPhrase.Text(ShortModelName(summary.Model))));
 
         if (!string.IsNullOrWhiteSpace(summary.Connection))
-            MessageInfoDetails.Add(UIDetails.Row("connection", "chatai.generation.connection", UIPhrase.Text(ConnectionName(connections, summary.Connection))));
+            details.Add(UIDetails.Row("connection", "chatai.generation.connection", UIPhrase.Text(ConnectionName(connections, summary.Connection))));
 
         if (summary.Seed is long seed)
-            MessageInfoDetails.Add(UIDetails.Row("seed", "chatai.samplers.seed", UIPhrase.Text(seed.ToString(CultureInfo.InvariantCulture))));
+            details.Add(UIDetails.Row("seed", "chatai.samplers.seed", UIPhrase.Text(seed.ToString(CultureInfo.InvariantCulture))));
+
+        MessageInfoDetails.Sync(details);
 
         if (summary.Samplers is GenerationSamplers samplers)
         {
@@ -503,14 +521,13 @@ internal sealed partial class ChatController
         }
         else
         {
+            MessageInfoSamplers.Clear();
             MessageInfoSamplersVisibility = UIVisibility.Collapsed;
         }
     }
 
     private void RefreshMessageInfoShares(MessageGenerationSummary summary)
     {
-        MessageInfoShares.Clear();
-
         IReadOnlyList<BlockShare> shares = StatisticsDetail == CompactDetail
             ? ChatStatistics.CompactMessageSharesOf(summary.Primary.PromptTokens, summary.ReplyTokens)
             : summary.Shares;
@@ -536,61 +553,65 @@ internal sealed partial class ChatController
 
     private void FillSamplers(GenerationSamplers samplers)
     {
-        if (samplers.Thinking is bool thinking)
-            MessageInfoSamplers.Add(UIDetails.Row("thinking", "chatai.generation.thinking", new UIPhrase(thinking ? "chatai.stats.on" : "chatai.stats.off")));
+        List<KeyValueActionItem> rows = [];
 
-        MessageInfoSamplers.Add(UIDetails.Row("replyLength", "chatai.samplers.reply-length", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", samplers.ReplyLength))));
-        MessageInfoSamplers.Add(UIDetails.Row("temperature", "chatai.samplers.temperature", NumberPhrase(samplers.Temperature)));
+        if (samplers.Thinking is bool thinking)
+            rows.Add(UIDetails.Row("thinking", "chatai.generation.thinking", new UIPhrase(thinking ? "chatai.stats.on" : "chatai.stats.off")));
+
+        rows.Add(UIDetails.Row("replyLength", "chatai.samplers.reply-length", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", samplers.ReplyLength))));
+        rows.Add(UIDetails.Row("temperature", "chatai.samplers.temperature", NumberPhrase(samplers.Temperature)));
 
         if (samplers.MinP is double minP)
-            MessageInfoSamplers.Add(UIDetails.Row("minP", "chatai.samplers.min-p", NumberPhrase(minP)));
+            rows.Add(UIDetails.Row("minP", "chatai.samplers.min-p", NumberPhrase(minP)));
 
-        MessageInfoSamplers.Add(UIDetails.Row("topP", "chatai.samplers.top-p", NumberPhrase(samplers.TopP)));
+        rows.Add(UIDetails.Row("topP", "chatai.samplers.top-p", NumberPhrase(samplers.TopP)));
 
         if (samplers.TopK > 0)
-            MessageInfoSamplers.Add(UIDetails.Row("topK", "chatai.samplers.top-k", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", samplers.TopK))));
+            rows.Add(UIDetails.Row("topK", "chatai.samplers.top-k", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", samplers.TopK))));
 
         if (samplers.RepetitionPenalty is double repetitionPenalty)
-            MessageInfoSamplers.Add(UIDetails.Row("repetitionPenalty", "chatai.samplers.repetition-penalty", NumberPhrase(repetitionPenalty)));
+            rows.Add(UIDetails.Row("repetitionPenalty", "chatai.samplers.repetition-penalty", NumberPhrase(repetitionPenalty)));
 
         if (samplers.RepetitionPenaltyRange is int range)
-            MessageInfoSamplers.Add(UIDetails.Row("repetitionRange", "chatai.samplers.repetition-range", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", range))));
+            rows.Add(UIDetails.Row("repetitionRange", "chatai.samplers.repetition-range", UIPhrase.Of("chatai.stats.tokens.count", ("tokens", range))));
 
         if (samplers.RepetitionPenaltySlope is double slope)
-            MessageInfoSamplers.Add(UIDetails.Row("repetitionSlope", "chatai.samplers.repetition-slope", NumberPhrase(slope)));
+            rows.Add(UIDetails.Row("repetitionSlope", "chatai.samplers.repetition-slope", NumberPhrase(slope)));
 
         if (samplers.PresencePenalty is double presence)
-            MessageInfoSamplers.Add(UIDetails.Row("presencePenalty", "chatai.samplers.presence-penalty", NumberPhrase(presence)));
+            rows.Add(UIDetails.Row("presencePenalty", "chatai.samplers.presence-penalty", NumberPhrase(presence)));
 
         if (samplers.FrequencyPenalty is double frequency)
-            MessageInfoSamplers.Add(UIDetails.Row("frequencyPenalty", "chatai.samplers.frequency-penalty", NumberPhrase(frequency)));
+            rows.Add(UIDetails.Row("frequencyPenalty", "chatai.samplers.frequency-penalty", NumberPhrase(frequency)));
 
         if (samplers.TypicalP is double typicalP)
-            MessageInfoSamplers.Add(UIDetails.Row("typicalP", "chatai.samplers.typical-p", NumberPhrase(typicalP)));
+            rows.Add(UIDetails.Row("typicalP", "chatai.samplers.typical-p", NumberPhrase(typicalP)));
 
         if (samplers.Tfs is double tfs)
-            MessageInfoSamplers.Add(UIDetails.Row("tfs", "chatai.samplers.tfs", NumberPhrase(tfs)));
+            rows.Add(UIDetails.Row("tfs", "chatai.samplers.tfs", NumberPhrase(tfs)));
 
         if (samplers.TopA is double topA)
-            MessageInfoSamplers.Add(UIDetails.Row("topA", "chatai.samplers.top-a", NumberPhrase(topA)));
+            rows.Add(UIDetails.Row("topA", "chatai.samplers.top-a", NumberPhrase(topA)));
 
         if (samplers.SmoothingFactor is double smoothing)
-            MessageInfoSamplers.Add(UIDetails.Row("smoothing", "chatai.samplers.smoothing", NumberPhrase(smoothing)));
+            rows.Add(UIDetails.Row("smoothing", "chatai.samplers.smoothing", NumberPhrase(smoothing)));
 
         if (samplers.NSigma is double nSigma)
-            MessageInfoSamplers.Add(UIDetails.Row("nSigma", "chatai.samplers.n-sigma", NumberPhrase(nSigma)));
+            rows.Add(UIDetails.Row("nSigma", "chatai.samplers.n-sigma", NumberPhrase(nSigma)));
 
         if (samplers.Dry is DrySampler dry)
-            MessageInfoSamplers.Add(UIDetails.Row("dry", "chatai.samplers.dry", UIPhrase.Of("chatai.stats.dry.value", ("multiplier", Math.Round(dry.Multiplier, 2)), ("base", Math.Round(dry.Base, 2)), ("allowed", dry.AllowedLength))));
+            rows.Add(UIDetails.Row("dry", "chatai.samplers.dry", UIPhrase.Of("chatai.stats.dry.value", ("multiplier", Math.Round(dry.Multiplier, 2)), ("base", Math.Round(dry.Base, 2)), ("allowed", dry.AllowedLength))));
 
         if (samplers.Xtc is XtcSampler xtc)
-            MessageInfoSamplers.Add(UIDetails.Row("xtc", "chatai.samplers.xtc", UIPhrase.Of("chatai.stats.xtc.value", ("probability", Math.Round(xtc.Probability, 2)), ("threshold", Math.Round(xtc.Threshold, 2)))));
+            rows.Add(UIDetails.Row("xtc", "chatai.samplers.xtc", UIPhrase.Of("chatai.stats.xtc.value", ("probability", Math.Round(xtc.Probability, 2)), ("threshold", Math.Round(xtc.Threshold, 2)))));
 
         if (samplers.DynamicTemperature is DynamicTemperature dynamic)
-            MessageInfoSamplers.Add(UIDetails.Row("dynamic", "chatai.samplers.dynamic", UIPhrase.Of("chatai.stats.dynamic.value", ("min", Math.Round(dynamic.Min, 2)), ("max", Math.Round(dynamic.Max, 2)), ("exponent", Math.Round(dynamic.Exponent, 2)))));
+            rows.Add(UIDetails.Row("dynamic", "chatai.samplers.dynamic", UIPhrase.Of("chatai.stats.dynamic.value", ("min", Math.Round(dynamic.Min, 2)), ("max", Math.Round(dynamic.Max, 2)), ("exponent", Math.Round(dynamic.Exponent, 2)))));
 
         if (samplers.Mirostat is MirostatSampler mirostat)
-            MessageInfoSamplers.Add(UIDetails.Row("mirostat", "chatai.stats.mirostat", UIPhrase.Of("chatai.stats.mirostat.value", ("mode", mirostat.Mode), ("tau", Math.Round(mirostat.Tau, 2)), ("eta", Math.Round(mirostat.Eta, 2)))));
+            rows.Add(UIDetails.Row("mirostat", "chatai.stats.mirostat", UIPhrase.Of("chatai.stats.mirostat.value", ("mode", mirostat.Mode), ("tau", Math.Round(mirostat.Tau, 2)), ("eta", Math.Round(mirostat.Eta, 2)))));
+
+        MessageInfoSamplers.Sync(rows);
     }
 
     private static UIPhrase NumberPhrase(double value)

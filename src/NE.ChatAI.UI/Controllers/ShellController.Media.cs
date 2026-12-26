@@ -18,38 +18,18 @@ internal abstract partial class ShellController
         ArgumentNullException.ThrowIfNull(images);
         ArgumentNullException.ThrowIfNull(previewOf);
 
-        HashSet<string> kept = [with(StringComparer.Ordinal)];
-
-        for (var i = 0; i < images.Count; i++)
-            _ = kept.Add(images[i].Id);
-
-        for (var i = target.Count - 1; i >= 0; i--)
-        {
-            if (!kept.Contains(target[i].Id))
-                _ = target.Remove(target[i].Id);
-        }
-
-        for (var i = 0; i < images.Count; i++)
-        {
-            GalleryImage image = images[i];
-            var preview = previewOf(image.Id);
-            var tooltip = !string.IsNullOrEmpty(image.Tag) ? $"{image.Tag} · {image.Key}" : image.Key;
-
-            if (target.TryGet(image.Id, out GalleryItem? existing))
+        target.Sync(
+            images,
+            static image => image.Id,
+            image => GalleryItem.From(image, previewOf(image.Id)),
+            (existing, image) =>
             {
                 existing.CopyText = image.CopyKey;
-                existing.Tooltip = tooltip;
+                existing.Tooltip = !string.IsNullOrEmpty(image.Tag) ? $"{image.Tag} · {image.Key}" : image.Key;
                 existing.Tag = image.Tag;
-                existing.Preview = preview;
-
-                if (!string.Equals(target[i].Id, image.Id, StringComparison.Ordinal))
-                    _ = target.Move(image.Id, i);
+                existing.Preview = previewOf(image.Id);
             }
-            else
-            {
-                target.Insert(i, GalleryItem.From(image, preview));
-            }
-        }
+        );
     }
 
     /// <summary>Takes in the picture the field just uploaded, already cropped by the page, as the card's avatar.</summary>

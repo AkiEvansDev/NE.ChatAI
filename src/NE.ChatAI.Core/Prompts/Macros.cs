@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Text;
 
@@ -220,6 +221,12 @@ public static class Macros
     {
         if (values.TryGetValue(name, out var value))
             return value;
+
+        if ((values is Dictionary<string, string> dictionary && Equals(dictionary.Comparer, StringComparer.OrdinalIgnoreCase))
+            || (values is FrozenDictionary<string, string> frozen && Equals(frozen.Comparer, StringComparer.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
 
         foreach (KeyValuePair<string, string> pair in values)
         {

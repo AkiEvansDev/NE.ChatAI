@@ -201,12 +201,12 @@ internal abstract partial class ShellController : UIControllerBase
         if (picture.TakeUpload() is not string selectionId)
             return null;
 
-        UIUploadSelection selection = await Context.Uploads.GetSelectionAsync(Context.Handle, selectionId, cancellationToken).ConfigureAwait(false);
+        UIUploadSelection selection = await Context.Uploads.GetSelectionAsync(selectionId, cancellationToken).ConfigureAwait(false);
 
         if (selection.Files.Length == 0 || selection.Files[0].Size is <= 0 or > Views.PictureFields.MaxBackgroundBytes)
             return null;
 
-        UIUploadedFile file = await Context.Uploads.OpenAsync(Context.Handle, selection.Files[0].FileId, cancellationToken: cancellationToken).ConfigureAwait(false);
+        UIUploadedFile file = await Context.Uploads.OpenAsync(selection.Files[0].FileId, cancellationToken: cancellationToken).ConfigureAwait(false);
 
         await using (file.ConfigureAwait(false))
         {
@@ -223,7 +223,7 @@ internal abstract partial class ShellController : UIControllerBase
         if (string.IsNullOrWhiteSpace(selectionId))
             return [];
 
-        UIUploadSelection selection = await Context.Uploads.GetSelectionAsync(Context.Handle, selectionId, cancellationToken).ConfigureAwait(false);
+        UIUploadSelection selection = await Context.Uploads.GetSelectionAsync(selectionId, cancellationToken).ConfigureAwait(false);
         List<(string FileName, byte[] Content, string? ContentType)> files = [with(selection.Files.Length)];
 
         for (var i = 0; i < selection.Files.Length; i++)
@@ -233,7 +233,7 @@ internal abstract partial class ShellController : UIControllerBase
             if (entry.Size is <= 0 or > Views.PictureFields.MaxBackgroundBytes)
                 continue;
 
-            UIUploadedFile opened = await Context.Uploads.OpenAsync(Context.Handle, entry.FileId, cancellationToken: cancellationToken).ConfigureAwait(false);
+            UIUploadedFile opened = await Context.Uploads.OpenAsync(entry.FileId, cancellationToken: cancellationToken).ConfigureAwait(false);
 
             await using (opened.ConfigureAwait(false))
             {

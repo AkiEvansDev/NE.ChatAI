@@ -77,63 +77,44 @@ internal sealed partial class ChatController
                 desired.Add((stream.StreamId, UIPhrase.Of("chatai.scenarios.running", ("name", stream.ScenarioName)), stream.Text, true, false));
         }
 
-        HashSet<string> kept = [with(StringComparer.Ordinal)];
+        if (_editingRecordId is string editingId && !desired.Exists(entry => string.Equals(entry.Id, editingId, StringComparison.Ordinal)))
+            _editingRecordId = null;
 
-        for (var i = 0; i < desired.Count; i++)
-            _ = kept.Add(desired[i].Id);
-
-        for (var i = item.Records.Count - 1; i >= 0; i--)
-        {
-            var existingId = item.Records[i].Id;
-
-            if (!kept.Contains(existingId))
+        item.Records.Sync(
+            desired,
+            static entry => entry.Id,
+            static entry =>
             {
-                if (_editingRecordId == existingId)
-                    _editingRecordId = null;
-
-                _ = item.Records.Remove(existingId);
-            }
-        }
-
-        for (var i = 0; i < desired.Count; i++)
-        {
-            (var id, UIPhrase title, var text, var streaming, var canRefresh) = desired[i];
-
-            if (item.Records.TryGet(id, out ChatRecordItem? existing))
+                ChatRecordItem created = new()
+                {
+                    Id = entry.Id,
+                    Title = entry.Title,
+                    Text = entry.Text,
+                    ToolsVisibility = entry.Streaming ? UIVisibility.Collapsed : UIVisibility.Visible
+                };
+                created.SetCanRefresh(entry.CanRefresh);
+                return created;
+            },
+            (existing, entry) =>
             {
-                existing.Title = title;
-                existing.Text = text;
-                existing.SetCanRefresh(canRefresh);
+                existing.Title = entry.Title;
+                existing.Text = entry.Text;
+                existing.SetCanRefresh(entry.CanRefresh);
 
-                if (streaming)
+                if (entry.Streaming)
                 {
                     existing.ToolsVisibility = UIVisibility.Collapsed;
                     existing.EditorVisibility = UIVisibility.Collapsed;
                     existing.TextVisibility = UIVisibility.Visible;
                 }
-                else if (_editingRecordId != id)
+                else if (_editingRecordId != entry.Id)
                 {
                     existing.ToolsVisibility = UIVisibility.Visible;
                     existing.EditorVisibility = UIVisibility.Collapsed;
                     existing.TextVisibility = UIVisibility.Visible;
                 }
-
-                if (!string.Equals(item.Records[i].Id, id, StringComparison.Ordinal))
-                    _ = item.Records.Move(id, i);
             }
-            else
-            {
-                ChatRecordItem created = new()
-                {
-                    Id = id,
-                    Title = title,
-                    Text = text,
-                    ToolsVisibility = streaming ? UIVisibility.Collapsed : UIVisibility.Visible
-                };
-                created.SetCanRefresh(canRefresh);
-                item.Records.Insert(i, created);
-            }
-        }
+        );
 
         item.SyncFooterVisibility();
     }

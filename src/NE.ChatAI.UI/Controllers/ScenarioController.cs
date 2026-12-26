@@ -18,7 +18,6 @@ internal sealed partial class ScenarioController : ShellController
     public const string PageId = "chatai-scenarios-page";
     public const string SelectId = "chatai-scenario-select";
     public const string CanvasId = "chatai-scenario-canvas";
-    public const string SaveFormId = "chatai-scenario-form";
     public const string TriggerDialogKey = "chatai-scenario-trigger";
     public const string RenameDialogKey = "chatai-scenario-rename";
     public const string DeleteDialogKey = "chatai-scenario-delete";

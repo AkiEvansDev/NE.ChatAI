@@ -207,7 +207,7 @@ internal sealed partial class SchemaController : ShellController
             });
         }
 
-        SyncNodes(desired);
+        Nodes.Sync(desired);
         var topology = string.Join('|', desired.Select(static node => node.Links.Count == 0 ? node.Id : $"{node.Id}->{string.Join(',', node.Links.Select(static link => link.To))}"));
 
         if (!string.Equals(_topology, topology, StringComparison.Ordinal))
@@ -225,34 +225,6 @@ internal sealed partial class SchemaController : ShellController
 
     private static string JoinKindAndTags(string kind, IReadOnlyList<string> tags)
         => tags.Count == 0 ? kind : $"{kind} · {string.Join(", ", tags)}";
-
-    private void SyncNodes(List<UIGraphNode> desired)
-    {
-        HashSet<string> kept = [with(StringComparer.Ordinal), .. desired.Select(static node => node.Id)];
-
-        for (var i = Nodes.Count - 1; i >= 0; i--)
-        {
-            if (!kept.Contains(Nodes[i].Id))
-                _ = Nodes.Remove(Nodes[i].Id);
-        }
-
-        for (var i = 0; i < desired.Count; i++)
-        {
-            UIGraphNode next = desired[i];
-
-            if (Nodes.TryGet(next.Id, out _))
-            {
-                if (!string.Equals(Nodes[i].Id, next.Id, StringComparison.Ordinal))
-                    _ = Nodes.Move(next.Id, i);
-
-                Nodes[i] = next;
-            }
-            else
-            {
-                Nodes.Insert(i, next);
-            }
-        }
-    }
 
     [UICommand]
     public async Task<UICommandResult> OpenNodeAsync(string nodeId, CancellationToken cancellationToken)

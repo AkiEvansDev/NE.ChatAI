@@ -47,7 +47,7 @@ app.MapGet(PinCookieBridge.EndpointPath, async (HttpContext http, string? ticket
     return Results.LocalRedirect(returnUrl);
 });
 
-await app.MapStandardUIWebAsync().ConfigureAwait(false);
+app.MapStandardUIWeb();
 
 await app.RunAsync().ConfigureAwait(false);
 

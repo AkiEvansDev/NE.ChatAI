@@ -55,26 +55,44 @@ internal sealed partial class SettingsController
     private async Task LoadSecretsAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<SecretInfo> items = await SecretsStore.ListAsync(cancellationToken).ConfigureAwait(false);
-        Secrets.Clear();
-        SecretOptions.Clear();
-        SecretOptions.Add(new OptionItem { Id = ConnectionDraft.NoneSecretId, Title = "chatai.settings.connection.secret.none" });
 
-        for (var i = 0; i < items.Count; i++)
+        static string SourceOf(SecretInfo info)
         {
-            SecretInfo info = items[i];
-            Secrets.Add(new SecretItem
+            return info.FromEnvironment && info.Stored
+                ? "chatai.secrets.source.both"
+                : info.FromEnvironment
+                    ? "chatai.secrets.source.environment"
+                    : "chatai.secrets.source.file";
+        }
+
+        Secrets.Sync(
+            items,
+            static info => info.Name,
+            static info => new SecretItem
             {
                 Id = info.Name,
                 Name = info.Name,
-                Source = info.FromEnvironment && info.Stored
-                    ? "chatai.secrets.source.both"
-                    : info.FromEnvironment
-                        ? "chatai.secrets.source.environment"
-                        : "chatai.secrets.source.file",
+                Source = SourceOf(info),
                 DeleteVisibility = info.Stored ? UIVisibility.Visible : UIVisibility.Collapsed
-            });
-            SecretOptions.Add(new OptionItem { Id = info.Name, Title = info.Name, IsContent = true });
-        }
+            },
+            static (existing, info) =>
+            {
+                existing.Name = info.Name;
+                existing.Source = SourceOf(info);
+                existing.DeleteVisibility = info.Stored ? UIVisibility.Visible : UIVisibility.Collapsed;
+            }
+        );
+
+        List<OptionItem> options =
+        [
+            with(items.Count + 1),
+            new OptionItem { Id = ConnectionDraft.NoneSecretId, Title = "chatai.settings.connection.secret.none" }
+        ];
+
+        for (var i = 0; i < items.Count; i++)
+            options.Add(new OptionItem { Id = items[i].Name, Title = items[i].Name, IsContent = true });
+
+        SecretOptions.Sync(options, static (existing, next) => existing.Title = next.Title);
     }
 
     /// <summary>Opens the dialog to create a new named secret.</summary>

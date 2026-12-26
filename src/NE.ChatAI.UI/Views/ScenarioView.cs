@@ -73,7 +73,6 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
                 .SetNodeActionBar()
                 .SetHeight(UILayoutLength.Fill())
                 .SetWidth(UILayoutLength.Fill())
-                .SetFormId(ScenarioController.SaveFormId)
                 .BindValue<ScenarioController>(static x => x.Sheet, mode: UIBindingMode.OnSubmit)
                 .OnSave(nameof(ScenarioController.SaveSheetAsync), UIGraphArguments.Reason("reason"))
                 .OnStop(nameof(ScenarioController.StopRunAsync))
