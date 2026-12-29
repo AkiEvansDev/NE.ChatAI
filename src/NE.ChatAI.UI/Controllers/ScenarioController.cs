@@ -469,7 +469,7 @@ internal sealed partial class ScenarioController : ShellController
         ModelClients clients = Context.Services.GetRequiredService<ModelClients>();
         ScenarioRunScope scope = await ScenarioExecutor.CreateScopeAsync(Context.Services, Data, clients, previewChat, targetId, normalized.Name, sheet, commitToChat: false, _activeGenerations, onStreamChunkAsync: null, cancellationToken, chatId: lastChatId, trigger: normalized.Trigger).ConfigureAwait(false);
 
-        _ = await _runs.SavedAsync(Context.SendEffectsAsync, Context.Runtime.InvokeAsync, scope, reason ?? string.Empty, cancellationToken).ConfigureAwait(false);
+        _ = await _runs.RunAsync(Context.SendEffectsAsync, Context.Runtime.InvokeAsync, scope, reason ?? string.Empty, cancellationToken).ConfigureAwait(false);
 
         UINodeDocument? afterRun = null;
 
@@ -485,7 +485,7 @@ internal sealed partial class ScenarioController : ShellController
         return UICommandResult.Ok();
     }
 
-    // Background concurrency lets Stop cancel an active preview run while Exclusive SaveSheetAsync is still awaiting SavedAsync.
+    // Background concurrency lets Stop cancel an active preview run while Exclusive SaveSheetAsync is still awaiting RunAsync.
     [UICommand(ConcurrencyMode = UICommandConcurrencyMode.Background)]
     public Task StopRunAsync(CancellationToken cancellationToken)
         => StopPreviewRunAsync(cancellationToken);

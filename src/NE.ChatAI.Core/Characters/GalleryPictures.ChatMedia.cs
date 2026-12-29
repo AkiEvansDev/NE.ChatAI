@@ -181,7 +181,7 @@ public static partial class GalleryPictures
             var id = Path.GetFileNameWithoutExtension(file);
 
             if (!Slug.IsValidId(id) || !referenced.Contains(id))
-                File.Delete(file);
+                AtomicFile.DeleteFile(file);
         }
 
         PruneEmptyChatMediaFolders(data, chatId, folder);

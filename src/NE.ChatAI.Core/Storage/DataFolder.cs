@@ -592,5 +592,8 @@ public sealed class DataFolder : IDisposable
     }
 
     public void Dispose()
-        => _settingsWrite.Dispose();
+    {
+        Changed = null;
+        _settingsWrite.Dispose();
+    }
 }

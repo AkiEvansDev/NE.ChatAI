@@ -49,7 +49,7 @@ public static class PictureFiles
         foreach (var extension in Extensions)
         {
             if (name + extension != kept)
-                File.Delete(Path.Combine(folder, name + extension));
+                AtomicFile.DeleteFile(Path.Combine(folder, name + extension));
         }
     }
 
@@ -68,7 +68,7 @@ public static class PictureFiles
             return;
 
         foreach (var extension in Extensions)
-            File.Delete(Path.Combine(folder, name + extension));
+            AtomicFile.DeleteFile(Path.Combine(folder, name + extension));
     }
 }
 

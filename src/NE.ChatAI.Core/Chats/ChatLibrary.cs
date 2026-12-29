@@ -275,14 +275,35 @@ public sealed class ChatLibrary(DataFolder data, TimeProvider time)
         var leadName = profile?.Name ?? character?.Name ?? chat.Name;
         var name = $"{leadName} {now.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}";
         Chat branched = ChatEditing.UpTo(chat, messageId) with { Name = name, Title = null, Background = null, Created = now };
-        var branchedId = await data.Chats.CreateAsync(branched, cancellationToken).ConfigureAwait(false);
-        var copiedBackground = ChatPictures.Copy(data, chat.Background, branchedId);
-        IReadOnlyList<ChatVisual> copiedVisuals = GalleryPictures.CopyReferencedChatMedia(data, branched.Visuals, branchedId);
+        string? reservedId = null;
 
-        if (copiedBackground is not null || !ReferenceEquals(copiedVisuals, branched.Visuals))
-            await data.Chats.WriteAsync(branchedId, branched with { Background = copiedBackground, Visuals = copiedVisuals }, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await data.Chats.CreateAsync(
+                name,
+                branchedId =>
+                {
+                    reservedId = branchedId;
+                    var copiedBackground = ChatPictures.Copy(data, chat.Background, branchedId);
+                    IReadOnlyList<ChatVisual> copiedVisuals = GalleryPictures.CopyReferencedChatMedia(data, branched.Visuals, branchedId);
 
-        return branchedId;
+                    return copiedBackground is not null || !ReferenceEquals(copiedVisuals, branched.Visuals)
+                        ? branched with { Background = copiedBackground, Visuals = copiedVisuals }
+                        : branched;
+                },
+                cancellationToken
+            ).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (reservedId is not null && !data.Chats.Exists(reservedId))
+            {
+                ChatPictures.Delete(data, reservedId);
+                GalleryPictures.DeleteChatMedia(data, reservedId);
+            }
+
+            throw;
+        }
     }
 
     public Task<Chat?> ReadAsync(string chatId, CancellationToken cancellationToken)

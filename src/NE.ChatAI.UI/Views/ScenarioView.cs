@@ -75,6 +75,7 @@ internal sealed class ScenarioView : ShellView, IUIViewDefinition
                 .SetWidth(UILayoutLength.Fill())
                 .BindValue<ScenarioController>(static x => x.Sheet, mode: UIBindingMode.OnSubmit)
                 .OnSave(nameof(ScenarioController.SaveSheetAsync), UIGraphArguments.Reason("reason"))
+                .OnRun(nameof(ScenarioController.SaveSheetAsync))
                 .OnStop(nameof(ScenarioController.StopRunAsync))
                 .BindVisibility<ScenarioController>(static x => x.EditorVisibility)
                 .SetPlacement(1, 1, 24, 1)

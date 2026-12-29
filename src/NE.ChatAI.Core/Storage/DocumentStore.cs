@@ -251,14 +251,26 @@ public sealed class DocumentStore<T> where T : NamedDocument
         => Slug.IsValidId(id) ? id : throw new ArgumentException($"'{id}' is not a document id.", nameof(id));
 
     /// <summary>Keeps a new document under a new id made from its name, and answers the id.</summary>
-    public async Task<string> CreateAsync(T document, CancellationToken cancellationToken)
+    public Task<string> CreateAsync(T document, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(document);
 
-        var id = ReserveTargetId(Slug.NewId(document.Name), document.Name);
+        return CreateAsync(document.Name, _ => document, cancellationToken);
+    }
+
+    /// <summary>Reserves a new id from <paramref name="name"/>, builds the document for that id, writes it once, and answers the id.</summary>
+    public async Task<string> CreateAsync(string name, Func<string, T> build, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(build);
+
+        var id = ReserveTargetId(Slug.NewId(name), name);
 
         try
         {
+            T document = build(id);
+            ArgumentNullException.ThrowIfNull(document);
+
             await WriteAsync(id, document, cancellationToken).ConfigureAwait(false);
             return id;
         }
@@ -354,10 +366,7 @@ public sealed class DocumentStore<T> where T : NamedDocument
             if (_fileName is null)
             {
                 await WriteAsync(targetId, document, cancellationToken).ConfigureAwait(false);
-                var oldPath = PathOf(id);
-
-                if (File.Exists(oldPath))
-                    File.Delete(oldPath);
+                AtomicFile.DeleteFile(PathOf(id));
             }
             else
             {
@@ -424,7 +433,7 @@ public sealed class DocumentStore<T> where T : NamedDocument
             _ = Interlocked.Increment(ref _writeGeneration);
 
             if (_fileName is null)
-                File.Delete(PathOf(id));
+                AtomicFile.DeleteFile(PathOf(id));
             else
                 Directory.Delete(FolderOf(id), recursive: true);
 

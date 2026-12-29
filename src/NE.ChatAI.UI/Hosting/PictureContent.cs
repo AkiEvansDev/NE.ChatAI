@@ -277,7 +277,7 @@ internal sealed class PictureContent(DataFolder data, IUIContentAddressResolver 
 
         try
         {
-            FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            Stream stream = AtomicFile.OpenRead(path);
 
             return new UIContent { Content = stream, ContentType = ContentTypeOf(path), Immutable = true };
         }
